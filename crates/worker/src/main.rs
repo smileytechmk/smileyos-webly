@@ -61,7 +61,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 } else if let Some(kind) = q["unsupported"].as_str() {
                     webly_browser::preview::unsupported(u, kind, w, h)
                 } else {
-                    Page::static_page(u, &String::from_utf8_lossy(&body), w, h)
+                    let mut html = String::from_utf8_lossy(&body).into_owned();
+                    webly_browser::reading::adapt_html(&mut html, u, false, true);
+                    Page::static_page(u, &html, w, h)
                 };
                 dirty = false;
                 let delta = q["by"].as_i64().map(|n| n as isize);
@@ -71,6 +73,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                     .split_once('#')
                     .map(|(_, fragment)| fragment)
                     .or_else(|| q["initialAnchor"].as_str())
+                    .or_else(|| webly_browser::reading::article_anchor(u))
                     .map(str::to_owned);
                 reflow = true;
                 reply["resources"] = json!(page

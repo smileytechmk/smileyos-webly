@@ -70,6 +70,7 @@ pub mod interaction;
 pub mod page;
 pub mod preview;
 pub mod reader;
+pub mod reading;
 pub mod selection;
 pub use page::Page;
 

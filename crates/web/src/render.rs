@@ -3367,7 +3367,7 @@ mod effect_tests {
     /// one process, test threads side by side) take turns: `layers_clipped_pieces_match_whole` failed now and
     /// then, "row strips differ", because `bands_on_cores_match_whole` switched the kept layer pictures off and
     /// the cores on in the middle of its paints.
-    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn stop(r: u8, g: u8, b: u8, a: u8, pos: Option<f32>) -> GradStop {
         GradStop { color: Color { r, g, b, a }, pos: pos.map(|p| Len::Val(0.0, p)) }
@@ -3790,6 +3790,9 @@ mod layer_tests {
     /// FixedLayer::rebuild_rows gives the same layer as a full build after a change.
     #[test]
     fn rebuild_rows_matches_build() {
+        // The fixed-layer pass temporarily disables backdrop filters on
+        // core zero, shared with the whole-page paint tests in this process.
+        let _one = super::effect_tests::GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         webly_software::install_system().unwrap();
         let html = "<html><body><div style='position:fixed;left:0;top:0;width:300px;height:200px;background:rgba(0,0,0,0.5)'></div><div style='position:fixed;left:20px;top:40px;width:200px;height:30px;background:#fff;border-radius:15px;border:1px solid #333'>fixed text line</div><p style='position:fixed;top:120px'>another line</p></body></html>";
         let doc = crate::html::parse(html);

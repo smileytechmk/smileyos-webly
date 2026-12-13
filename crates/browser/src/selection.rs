@@ -102,7 +102,7 @@ pub struct TextMap {
 }
 
 impl TextMap {
-    pub(crate) fn new(items: &[Item], width: i32, doc: &Document, styles: &Styles) -> Self {
+    pub fn new(items: &[Item], width: i32, doc: &Document, styles: &Styles) -> Self {
         // A floating sidebar can be painted between lines of the article.
         // Traverse in DOM order, preserving the order of wraps within each node.
         let mut order = vec![(0, NONE); doc.node_count()];
@@ -193,6 +193,17 @@ impl TextMap {
         self.runs
             .iter()
             .filter_map(move |r| Some((r.visible(r.x, r.right(), scroll, height)?, r.link)))
+    }
+
+    /// Is a word under the pointer? Avoid selecting unrelated content from
+    /// another row on a long press in the page margins.
+    pub fn contains_text(&self, x: i32, y: i32) -> bool {
+        self.runs.iter().any(|r| {
+            let Some([left, top, w, h]) = r.visible(r.x, r.right(), 0, i32::MAX) else {
+                return false;
+            };
+            x >= left && x < left + w && y >= top && y < top + h
+        })
     }
 
     fn nearest(&self, x: i32, y: i32) -> Pos {
@@ -330,5 +341,39 @@ impl TextMap {
             last = Some(run);
         }
         Some(text)
+    }
+}
+
+// Native hosts can retain selection in the display list so that partial
+// scroll paints and the fixed layer use the same coordinates as normal text.
+const SELECTION_TAG: i32 = -7332;
+pub fn strip_highlights(items: &mut Vec<Item>) {
+    items.retain(|it| {
+        !matches!(
+            it,
+            Item::Rect {
+                radius: SELECTION_TAG,
+                ..
+            }
+        )
+    });
+}
+impl TextMap {
+    pub fn paint_highlights(&self, items: &mut Vec<Item>) {
+        use smiley_web::css::values::Color;
+        strip_highlights(items);
+        items.extend(self.highlights(0, i32::MAX).map(|[x, y, w, h]| Item::Rect {
+            x,
+            y,
+            w,
+            h,
+            radius: SELECTION_TAG,
+            color: Color {
+                r: 55,
+                g: 143,
+                b: 255,
+                a: 92,
+            },
+        }));
     }
 }

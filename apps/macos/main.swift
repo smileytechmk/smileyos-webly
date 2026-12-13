@@ -428,22 +428,11 @@ let home = "webly://home/"
         }
         guard serial == gen else { return }
         let searchTerm = WebSearch.term(final)
-        if searchTerm != nil {
-          try WebSearch.style(&data)
-        } else if !data.isEmpty {
-          WebSearch.staticLayout(&data, url: final)
-        }
+        if searchTerm != nil { try WebSearch.checkResults(data) }
         searchBar(searchTerm)
         var params: Fields = ["url": final]
         if let unsupported { params["unsupported"] = unsupported }
         if let by { params["by"] = by }
-        // Vector's contents sidebar stacks above the article in our layout.
-        // Start at the heading, keeping the index available by scrolling up.
-        if let u = URL(string: final), u.host?.lowercased().hasSuffix(".wikipedia.org") == true,
-          u.path.hasPrefix("/wiki/") || u.query?.hasPrefix("curid=") == true
-        {
-          params["initialAnchor"] = "firstHeading"
-        }
         let info = try await send("load", params, data, gen)
         current = final
         address.stringValue = final

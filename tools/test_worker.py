@@ -31,6 +31,15 @@ try:
     assert cmd('scroll',by=150)[0]['scroll']==150
     assert cmd('relative',by=-1)[0]['next']==home
     assert cmd('load',url=home,by=-1)[0]['forward']
+    results = b'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F%3Fa%3D1%26b%3D2">Read</a></div>'
+    data,_ = cmd('load',results,url='https://html.duckduckgo.com/html/?kp=1&q=read')
+    x,y,w,h,link = data['hits'][0]
+    assert link=='https://example.org/?a=1&b=2'
+    assert cmd('click',x=x+w//2,y=y+h//2)[0]['next']==link
+    wiki=b'<div style="height:880px">Contents</div><h1 id="firstHeading">Article</h1><div style="height:1050px"></div>'
+    assert cmd('load',wiki,url='https://en.wikipedia.org/wiki/Article')[0]['scroll']>800
+    assert cmd('load',wiki,url='https://en.wikipedia.org/wiki/Article#')[0]['scroll']==0
+    print('Direct search hits, article position and explicit anchors passed')
     print('Worker navigation, remote script exclusion, CSS, images list, find and scrolling passed')
     article = '''<!doctype html><title>Read</title>
         <style>body{max-width:380px;font:18px/1.6 Arial}</style>

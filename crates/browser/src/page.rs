@@ -452,3 +452,37 @@ impl render::Images for Images {
         self.draw(t, u, x, y, w, h, c, render::ImgFit::Cover)
     }
 }
+
+#[test]
+#[ignore = "uses the software host and local fonts"]
+fn selection_overlay_and_reflow() {
+    webly_software::install_system().unwrap();
+    let mut page = Page::new(
+        "https://example.org/",
+        "<p><a href='/read'>Reading here</a> and more words</p>",
+        400,
+        240,
+    );
+    let old = page.paint();
+    let mut map = page.text_map();
+    let (r, _) = map.visible(0, 240).next().unwrap();
+    let pos = (r[0] + 3, r[1] + 2);
+    map.select(pos, pos, 2);
+    assert_eq!(map.copy(4096).unwrap(), "Reading");
+    map.paint_highlights(&mut page.frame.layout.list.items);
+    let selected = page.paint();
+    assert_ne!(old, selected);
+    map.paint_highlights(&mut page.frame.layout.list.items);
+    assert_eq!(page.paint(), selected);
+    crate::selection::strip_highlights(&mut page.frame.layout.list.items);
+    assert_eq!(old, page.paint());
+    let other = Page::new(
+        "https://example.org/",
+        "<p><a href='/read'>Reading here</a> and more words</p>",
+        150,
+        240,
+    );
+    let mut after = other.text_map();
+    after.restore_from(&map);
+    assert_eq!(after.copy(4096).unwrap(), "Reading");
+}

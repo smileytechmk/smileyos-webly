@@ -99,7 +99,10 @@ pub fn link(doc: &Document, n: NodeId, base: &str) -> Option<(NodeId, String)> {
             if let Some(h) = doc.attr(c, "href") {
                 return Some((
                     c,
-                    wurl::resolve(&smiley_web::frames::base_of(doc, c, base), h),
+                    crate::reading::destination(wurl::resolve(
+                        &smiley_web::frames::base_of(doc, c, base),
+                        h,
+                    ))?,
                 ));
             }
         }

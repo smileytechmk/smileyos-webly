@@ -9,6 +9,16 @@ use smiley_web::{
 /// Preserve alternative content next to the engine's unsupported-media cards.
 /// Do not run scripts, request iframe pages or expose invisible tracking elements.
 pub(crate) fn prepare(doc: &mut Document) {
+    prepare_cards(doc, None);
+}
+
+/// A host with live frame support supplies its localized labels and retains
+/// control over frame loading and script alternatives.
+pub fn prepare_native(doc: &mut Document, embedded: &str, soon: &str) {
+    prepare_cards(doc, Some(&format!("{embedded} · {soon}")));
+}
+
+fn prepare_cards(doc: &mut Document, native_label: Option<&str>) {
     let Some(body) = doc.descendants(doc.root).find(|&n| doc.is_tag(n, "body")) else {
         return;
     };
@@ -30,6 +40,7 @@ pub(crate) fn prepare(doc: &mut Document) {
             continue;
         }
         match doc.tag(n) {
+            "noscript" | "iframe" if native_label.is_some() => continue,
             "noscript" => {
                 // The parser keeps noscript markup as raw text. Recover human-readable
                 // alternatives, avoiding image-only beacons and duplicate style sheets.
@@ -67,7 +78,10 @@ pub(crate) fn prepare(doc: &mut Document) {
                     "style",
                     "background:#eef3f6;color:#263849;padding:16px;border-radius:10px",
                 );
-                doc.set_text_content(card, "Embedded content is not supported yet · Coming soon");
+                doc.set_text_content(
+                    card,
+                    native_label.unwrap_or("Embedded content is not supported yet · Coming soon"),
+                );
                 doc.insert_before(n, card, doc.node(n).first_child);
             }
             "iframe" => {
