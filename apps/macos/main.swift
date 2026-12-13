@@ -8,7 +8,9 @@ final class Canvas: NSView {
   override var acceptsFirstResponder: Bool { true }
   override func draw(_ dirtyRect: NSRect) {
     NSColor.textBackgroundColor.setFill()
-    dirtyRect.fill()
+    // AppKit may invalidate a region larger than the page. Painting the
+    // entire dirty rect can cover sibling controls above the document.
+    bounds.intersection(dirtyRect).fill()
     if let page { NSGraphicsContext.current?.cgContext.draw(page, in: bounds) }
   }
   override func mouseDown(with event: NSEvent) {
@@ -55,40 +57,109 @@ final class Canvas: NSView {
     window.minSize = NSSize(width: 560, height: 380)
     window.center()
     canvas.tab = self
-    let bar = NSStackView()
-    bar.spacing = 6
-    bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-    func button(_ id: String, _ label: String, _ action: Selector, _ button: NSButton? = nil) {
-      let b = button ?? NSButton()
+    if #available(macOS 14.0, *) { canvas.clipsToBounds = true }
+    // Pin the toolbar separately from the flexible page surface. No control
+    // participates in stack-view detachment when the window gets narrow.
+    let bar = NSView()
+    let location = NSBox()
+    location.boxType = .custom
+    location.borderColor = .separatorColor
+    location.borderWidth = 1
+    location.cornerRadius = 16
+    location.fillColor = .textBackgroundColor
+    location.contentViewMargins = .zero
+    let divider = NSBox()
+    divider.boxType = .separator
+    func attach(_ v: NSView, to parent: NSView) {
+      v.translatesAutoresizingMaskIntoConstraints = false
+      parent.addSubview(v)
+    }
+    func button(_ b: NSButton, _ id: String, _ label: String, _ action: Selector, in parent: NSView)
+    {
       b.image = NSImage(systemSymbolName: id, accessibilityDescription: label)
-      b.bezelStyle = .texturedRounded
+      b.imagePosition = .imageOnly
+      b.isBordered = false
+      b.bezelStyle = .regularSquare
+      b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
       b.toolTip = label
+      b.setAccessibilityLabel(label)
       b.target = self
       b.action = action
-      bar.addArrangedSubview(b)
+      attach(b, to: parent)
+      NSLayoutConstraint.activate([
+        b.heightAnchor.constraint(equalToConstant: 32),
+        b.widthAnchor.constraint(equalToConstant: 32),
+        b.centerYAnchor.constraint(equalTo: parent.centerYAnchor),
+      ])
     }
-    button("chevron.left", "Back", #selector(previous), back)
-    button("chevron.right", "Forward", #selector(next), forward)
-    button("arrow.clockwise", "Reload", #selector(refresh), reload)
-    button("house", "Start page", #selector(start))
+    let startButton = NSButton()
+    let library = NSButton()
+    let plus = NSButton()
+    let submit = NSButton()
+    button(back, "chevron.left", "Back", #selector(previous), in: bar)
+    button(forward, "chevron.right", "Forward", #selector(next), in: bar)
+    button(reload, "arrow.clockwise", "Reload", #selector(refresh), in: bar)
+    button(startButton, "house", "Start page", #selector(start), in: bar)
+    attach(location, to: bar)
+    let fieldArea = location.contentView!
+    let globe = NSImageView()
+    globe.image = NSImage(systemSymbolName: "globe", accessibilityDescription: "Address")
+    globe.contentTintColor = .secondaryLabelColor
+    attach(globe, to: fieldArea)
     address.placeholderString = "Search or enter an HTTPS address"
-    address.bezelStyle = .roundedBezel
+    address.isEditable = true
+    address.isSelectable = true
+    address.isBordered = false
+    address.drawsBackground = false
+    address.focusRingType = .none
+    address.usesSingleLineMode = true
+    address.font = .systemFont(ofSize: 14)
     address.lineBreakMode = .byTruncatingTail
+    address.setAccessibilityLabel("Search or enter an address")
     address.target = self
     address.action = #selector(go)
     address.setContentHuggingPriority(.defaultLow, for: .horizontal)
     address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    bar.addArrangedSubview(address)
-    button("star", "Bookmark this page", #selector(bookmark), star)
-    button("book", "Bookmarks", #selector(saved))
-    button("plus", "New tab", #selector(newTab))
+    attach(address, to: fieldArea)
+    button(submit, "arrow.right.circle.fill", "Go", #selector(go), in: fieldArea)
+    submit.contentTintColor = .controlAccentColor
+    button(star, "star", "Bookmark this page", #selector(bookmark), in: bar)
+    button(library, "book", "Bookmarks", #selector(saved), in: bar)
+    button(plus, "plus", "New tab", #selector(newTab), in: bar)
+    attach(divider, to: bar)
+    NSLayoutConstraint.activate([
+      bar.heightAnchor.constraint(equalToConstant: 54),
+      back.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
+      forward.leadingAnchor.constraint(equalTo: back.trailingAnchor),
+      reload.leadingAnchor.constraint(equalTo: forward.trailingAnchor, constant: 4),
+      startButton.leadingAnchor.constraint(equalTo: reload.trailingAnchor, constant: 4),
+      location.leadingAnchor.constraint(equalTo: startButton.trailingAnchor, constant: 12),
+      location.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+      location.heightAnchor.constraint(equalToConstant: 36),
+      globe.leadingAnchor.constraint(equalTo: fieldArea.leadingAnchor, constant: 12),
+      globe.centerYAnchor.constraint(equalTo: fieldArea.centerYAnchor),
+      globe.widthAnchor.constraint(equalToConstant: 18),
+      globe.heightAnchor.constraint(equalToConstant: 18),
+      address.leadingAnchor.constraint(equalTo: globe.trailingAnchor, constant: 7),
+      address.centerYAnchor.constraint(equalTo: fieldArea.centerYAnchor),
+      address.heightAnchor.constraint(equalToConstant: 20),
+      address.trailingAnchor.constraint(equalTo: submit.leadingAnchor, constant: -2),
+      submit.trailingAnchor.constraint(equalTo: fieldArea.trailingAnchor, constant: -3),
+      star.leadingAnchor.constraint(equalTo: location.trailingAnchor, constant: 10),
+      library.leadingAnchor.constraint(equalTo: star.trailingAnchor, constant: 4),
+      plus.leadingAnchor.constraint(equalTo: library.trailingAnchor, constant: 4),
+      plus.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
+      divider.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+      divider.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+      divider.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+    ])
     back.isEnabled = false
     forward.isEnabled = false
     let root = window.contentView!
     status.textColor = .secondaryLabelColor
     status.font = .systemFont(ofSize: 11)
     status.lineBreakMode = .byTruncatingTail
-    for v in [bar, canvas, status] as [NSView] {
+    for v in [canvas, bar, status] as [NSView] {
       v.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(v)
     }
@@ -107,6 +178,7 @@ final class Canvas: NSView {
     ])
     parent?.addTabbedWindow(window, ordered: .above)
     window.makeKeyAndOrderFront(nil)
+    if parent == nil && window.tabGroup?.isTabBarVisible != true { window.toggleTabBar(nil) }
     bindMenus()
     root.layoutSubtreeIfNeeded()
     navigate(home)
@@ -385,6 +457,53 @@ final class Canvas: NSView {
         await waitFor("Webly")
         guard tab.canvas.bounds.width > 500 && tab.canvas.bounds.height > 300 else {
           print("Layout error", tab.canvas.bounds)
+          exit(1)
+        }
+        let root = tab.window.contentView!
+        let initial = tab.window.frame
+        for width in [initial.width, 560, initial.width] {
+          tab.window.setFrame(
+            NSRect(x: initial.minX, y: initial.minY, width: width, height: initial.height),
+            display: true)
+          root.layoutSubtreeIfNeeded()
+          let rect = tab.address.convert(tab.address.bounds, to: root)
+          print("Address field", rect, "page", tab.canvas.frame)
+          guard rect.width > 160, rect.height >= 18, root.bounds.contains(rect),
+            rect.minY >= tab.canvas.frame.maxY,
+            !tab.address.isHiddenOrHasHiddenAncestor, tab.address.isEditable,
+            tab.back.frame.width >= 28, tab.back.frame.height >= 28,
+            tab.back.convert(tab.back.bounds, to: root).minY >= tab.canvas.frame.maxY
+          else {
+            print("Browser controls collapsed or overlapped the page")
+            exit(1)
+          }
+        }
+        // Check painted pixels in the actual window, not just layout frames.
+        // A completely overpainted address still has a valid frame and can take focus.
+        let field = tab.address.convert(tab.address.bounds, to: root)
+        guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { exit(1) }
+        root.cacheDisplay(in: root.bounds, to: bitmap)
+        let sx = CGFloat(bitmap.pixelsWide) / root.bounds.width
+        let sy = CGFloat(bitmap.pixelsHigh) / root.bounds.height
+        var lo: CGFloat = 1
+        var hi: CGFloat = 0
+        for y in Int(
+          (root.bounds.height - field.maxY) * sy)..<Int((root.bounds.height - field.minY) * sy)
+        {
+          for x in Int(field.minX * sx)..<Int((field.minX + 120) * sx) {
+            if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+              lo = min(lo, color.brightnessComponent)
+              hi = max(hi, color.brightnessComponent)
+            }
+          }
+        }
+        guard hi - lo > 0.25 else {
+          print("Address text was not painted", lo, hi)
+          exit(1)
+        }
+        tab.focus()
+        guard tab.address.currentEditor() != nil else {
+          print("Cannot focus address")
           exit(1)
         }
         guard commands.allSatisfy({ $0.target === tab }) else {
