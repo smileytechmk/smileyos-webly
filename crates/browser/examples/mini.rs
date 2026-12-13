@@ -14,7 +14,7 @@ fn main() {
         "JavaScript is running"
     );
     let after = page.paint();
-    assert_ne!(before.as_slice() == after.as_slice(), true);
+    assert!(before != after);
     let (x, y, w, h) = page.rect("about").unwrap();
     let next = page.click(x + w / 2., y + h / 2.).unwrap();
     assert_eq!(next, ABOUT);

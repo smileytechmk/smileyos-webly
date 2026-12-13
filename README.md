@@ -21,3 +21,17 @@ Choose the host SDK in your application independently of the compilation target.
     bash crates/js/tests/run.sh
 
 The last command uses Python 3 and Node. File-based developer tools and JS tests are for trusted local inputs only.
+
+## macOS preview
+
+On a Mac with the Apple command line tools and Rust installed, run
+
+    bash apps/macos/build.sh
+    dist/Webly.app/Contents/MacOS/Webly --smoke-test
+    open dist/Webly.app
+
+The build is local and ad hoc signed. It uses AppKit for native windows, tabs, menus and bookmarks, URLSession for HTTPS and ImageIO for pictures. Webly draws the page. Command-L opens the address bar, Command-T opens another tab, Command-D toggles a bookmark and Command-F searches the page. Plain search terms go to DuckDuckGo. Bookmarks persist locally. History lasts for the current tab.
+
+This is a reading preview for trusted pages. Remote scripts, cookies, remote form submission and cross-origin subresources are disabled. The bundled start page runs a local script. The preview does not support logins, extensions, general downloads, audio or video. Avoid sensitive content. Pages can still crash or stall the renderer.
+
+The OS host can use the libraries directly without the worker, software font port or desktop application. Its native UI, services and scheduling belong in the embedding repository.

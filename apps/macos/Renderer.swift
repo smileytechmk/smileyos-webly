@@ -1,0 +1,66 @@
+import AppKit
+
+typealias Fields = [String: Any]
+struct Reply {
+  let info: Fields
+  let pixels: Data
+}
+
+// Pipe operations are serialized on queue. Process termination can interrupt a blocked read.
+final class Renderer: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "Webly renderer")
+  private let process = Process()
+  var isRunning: Bool { process.isRunning }
+  private let input = Pipe(), output = Pipe()
+  init() throws {
+    process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent()
+      .appendingPathComponent("webly-worker")
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+  }
+  func stop() { if process.isRunning { process.terminate() } }
+  deinit { stop() }
+  private func read(_ n: Int) throws -> Data {
+    var data = Data()
+    while data.count < n {
+      guard let part = try output.fileHandleForReading.read(upToCount: n - data.count),
+        !part.isEmpty
+      else { throw CocoaError(.fileReadCorruptFile) }
+      data.append(part)
+    }
+    return data
+  }
+  private func frame(_ max: Int) throws -> Data {
+    let len = try read(4).withUnsafeBytes {
+      Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)))
+    }
+    guard len <= max else { throw CocoaError(.fileReadTooLarge) }
+    return try read(len)
+  }
+  func request(_ q: Fields, _ body: Data = Data()) async throws -> Reply {
+    try await withCheckedThrowingContinuation { continuation in
+      queue.async { [self] in
+        do {
+          let json = try JSONSerialization.data(withJSONObject: q)
+          guard process.isRunning, json.count <= 65536, body.count <= 8 << 20 else {
+            throw CocoaError(.fileWriteUnknown)
+          }
+          // A pathological layout must not permanently block this tab's queue.
+          let timeout = DispatchWorkItem { [weak self] in self?.stop() }
+          DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+          defer { timeout.cancel() }
+          for d in [json, body] {
+            var length = UInt32(d.count).littleEndian
+            try input.fileHandleForWriting.write(contentsOf: Data(bytes: &length, count: 4))
+            if !d.isEmpty { try input.fileHandleForWriting.write(contentsOf: d) }
+          }
+          guard let info = try JSONSerialization.jsonObject(with: frame(2 << 20)) as? Fields else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+          continuation.resume(returning: Reply(info: info, pixels: try frame(64 << 20)))
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+  }
+}
