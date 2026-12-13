@@ -1,0 +1,19 @@
+[package]
+name = "smiley-webfont"
+version = "0.1.0"
+edition = "2021"
+description = "Webly web fonts: WOFF / WOFF2 to TrueType / OpenType (no_std + alloc, host-testable)."
+license-file = "../../LICENSE"
+publish = false
+
+[features]
+default = ["portable"]
+portable = ["dep:miniz_oxide"]
+
+[dependencies]
+# WOFF2's compression (BSD-3-Clause / MIT); no_std: scratch memory given by us
+brotli-decompressor = { version = "5", default-features = false }
+miniz_oxide = { version = "0.8.9", optional = true, default-features = false, features = ["with-alloc"] }
+
+[dev-dependencies]
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "opentype-layout", "glyph-names"] }

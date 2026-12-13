@@ -1,0 +1,18 @@
+[package]
+name = "smiley-js"
+version = "0.1.0"
+edition = "2021"
+description = "Webly JavaScript engine: lexer, parser, bytecode compiler and VM (no_std + alloc, host-testable)."
+license-file = "../../LICENSE"
+publish = false
+
+[features]
+# exact counts of every step, step pair and triple (host measurements only, JSPROF report)
+opstats = []
+
+[dependencies]
+libm = "0.2"
+hashbrown = { version = "0.15", default-features = false }
+
+[[example]]
+name = "run"

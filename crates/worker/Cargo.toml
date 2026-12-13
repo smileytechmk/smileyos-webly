@@ -1,0 +1,12 @@
+[package]
+name = "webly-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license-file = "../../LICENSE"
+
+
+[dependencies]
+serde_json = "1"
+webly-browser = { path = "../browser" }
+webly-software = { path = "../software" }

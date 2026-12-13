@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Webly</title>
+<style>
+body{margin:0;background:#f6f7fa;color:#142e3b;font:16px Arial}
+main{max-width:700px;margin:0 auto;padding:64px 32px}
+header{font-weight:bold;color:#187458;font-size:14px;letter-spacing:2px;margin-bottom:28px}
+h1{font-size:48px;line-height:56px;margin:0 0 12px}
+p{line-height:25px;color:#536472;margin:0 0 26px}
+section{background:#133f41;color:white;padding:30px 32px;border-radius:22px}
+section p{color:#d4ebe4;margin-bottom:20px}
+h2{margin:0 0 10px;font-size:24px}
+button{background:#baf3ce;color:#103b32;font-size:16px;font-weight:bold;border:0;border-radius:20px;padding:11px 20px}
+nav{margin-top:26px;font-size:15px}
+a{color:#116953;margin-right:24px}
+small{display:block;margin-top:44px;color:#627380}
+</style></head><body><main>
+<header>WEBLY &nbsp; / &nbsp; START</header>
+<h1>Where to next?</h1>
+<p>Enter an HTTPS address or search in the address bar.</p>
+<section id="card"><h2 id="message">Try the engine</h2>
+<p>This page works offline. Tap below to change it with JavaScript.</p>
+<button id="change">Change color</button></section>
+<nav><a id="about" href="webly://about/">About Webly</a>
+<a href="https://example.org/">Example.org</a><a href="https://en.wikipedia.org/">Wikipedia</a></nav>
+<small>Developer preview &nbsp; · &nbsp; Remote scripts are disabled</small>
+</main><script>
+var active=false;
+document.getElementById('change').addEventListener('click',function(){
+ active=!active;
+ document.getElementById('card').style.backgroundColor=active?'#43367c':'#133f41';
+ document.getElementById('message').textContent=active?'JavaScript is running':'Try the engine';
+});
+</script></body></html>

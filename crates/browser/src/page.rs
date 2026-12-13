@@ -1,0 +1,375 @@
+//! A single document driven by its host. No networking, file access or OS event loop.
+use crate::{find, interaction};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
+use smiley_web::{
+    css::{
+        self,
+        selectors::State,
+        style::{Cascade, Styles},
+        MediaEnv, Origin, RuleIndex,
+    },
+    dom::{Document, NONE},
+    layout::{self, LayoutResult, Viewport},
+    render::{self, Target, UiState},
+    script::{loader::Loader, PageCtx, Script},
+    url,
+};
+
+struct Frame {
+    styles: Styles,
+    layout: LayoutResult,
+}
+pub struct Page {
+    pub doc: Document,
+    base: String,
+    env: MediaEnv,
+    frame: Frame,
+    script: Option<Box<Script>>,
+    sheets: BTreeMap<String, String>,
+    images: Images,
+    pub scroll: i32,
+}
+fn context(frame: &Frame, env: MediaEnv, scroll: i32) -> PageCtx<'_> {
+    PageCtx {
+        layout: Some(&frame.layout),
+        styles: Some(&frame.styles),
+        viewport: (env.width, env.height),
+        scroll: (0., scroll as f32),
+        now: 0.,
+        reflow: None,
+        style_key: 0,
+    }
+}
+impl Page {
+    pub fn new(base: &str, html: &str, w: usize, h: usize) -> Self {
+        let doc = smiley_web::html::parse(html);
+        let env = environment(w, h);
+        let images = Images {
+            base: base.into(),
+            data: BTreeMap::new(),
+        };
+        let sheets = BTreeMap::new();
+        let frame = compute(&doc, base, env, &images, &sheets, None);
+        Self {
+            doc,
+            base: base.into(),
+            env,
+            frame,
+            images,
+            sheets,
+            script: None,
+            scroll: 0,
+        }
+    }
+    /// Run inline scripts only for trusted, bundled examples. External scripts are unavailable.
+    pub fn run_trusted(&mut self, clock: fn() -> f64) {
+        let mut script = Box::new(Script::new(
+            &self.base,
+            &self.base,
+            (self.env.width, self.env.height),
+            clock,
+        ));
+        self.frame = compute(
+            &self.doc,
+            &self.base,
+            self.env,
+            &self.images,
+            &self.sheets,
+            Some(&mut script),
+        );
+        let mut ld = Loader::collect(&self.doc, &self.base);
+        for _ in 0..=ld.items.len() + 1 {
+            if ld.done() {
+                break;
+            }
+            for (id, _) in ld.wanted(8) {
+                ld.arrived(id, None)
+            }
+            ld.run_ready(
+                &mut script,
+                &mut self.doc,
+                &context(&self.frame, self.env, self.scroll),
+                &mut |_, _, _| {},
+            );
+        }
+        self.script = Some(script);
+        self.refresh()
+    }
+    pub fn rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
+        self.frame.layout.rect_of(self.doc.get_element_by_id(id))
+    }
+    pub fn resources(&self) -> Vec<(String, bool)> {
+        let mut list = Vec::new();
+        for n in self.doc.descendants(self.doc.root) {
+            let Some(e) = self.doc.element(n) else {
+                continue;
+            };
+            let img = e.name == "img";
+            let attr = if img {
+                "src"
+            } else if stylesheet(e) {
+                "href"
+            } else {
+                continue;
+            };
+            if let Some(path) = e.attr(attr) {
+                let u = url::resolve(&self.base, path);
+                if !interaction::is_tracker(&u) && !list.iter().any(|(v, _)| v == &u) {
+                    list.push((u, img))
+                }
+            }
+            if list.len() >= 32 {
+                break;
+            }
+        }
+        list.sort_by_key(|(_, img)| *img);
+        list
+    }
+    pub fn add_css(&mut self, url: String, css: String) {
+        self.sheets.insert(url, css);
+    }
+    pub fn add_rgba(&mut self, url: String, w: usize, h: usize, bytes: Vec<u8>) {
+        if w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h * 4 == bytes.len() {
+            self.images.data.insert(url, (w, h, bytes));
+        }
+    }
+    pub fn refresh(&mut self) {
+        self.frame = compute(
+            &self.doc,
+            &self.base,
+            self.env,
+            &self.images,
+            &self.sheets,
+            self.script.as_deref_mut(),
+        );
+        self.scroll_by(0);
+    }
+    pub fn resize(&mut self, w: usize, h: usize) {
+        let env = environment(w, h);
+        if self.env.width != env.width || self.env.height != env.height {
+            self.env = env;
+            self.refresh()
+        }
+    }
+    pub fn scroll_by(&mut self, n: i32) {
+        self.scroll = self.scroll.saturating_add(n).clamp(
+            0,
+            (self.frame.layout.height - self.env.height).max(0.) as i32,
+        )
+    }
+    pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
+        let n = interaction::hit(
+            &self.doc,
+            &self.frame.layout,
+            Some(&self.frame.styles),
+            x,
+            y,
+            self.scroll as f32,
+        );
+        if n == NONE {
+            return None;
+        }
+        let link = interaction::link(&self.doc, n, &self.base);
+        if let Some(s) = &mut self.script {
+            let ok = s.dispatch(
+                &mut self.doc,
+                &context(&self.frame, self.env, self.scroll),
+                n,
+                "click",
+                &[],
+            );
+            self.refresh();
+            if !ok {
+                return None;
+            }
+        }
+        if let Some(t) = interaction::toggle_target(&self.doc, n).first() {
+            interaction::apply_toggle(&mut self.doc, *t)
+        }
+        if let Some((_, u)) = link {
+            if let Some((p, id)) = u.split_once('#') {
+                if self.base.split('#').next() == Some(p) {
+                    self.scroll = self.rect(id).map_or(0, |r| r.1 as i32);
+                    self.scroll_by(0);
+                    return None;
+                }
+            }
+            return Some(u);
+        }
+        None
+    }
+    pub fn search(&mut self, q: &str, index: usize) -> usize {
+        let items = &mut self.frame.layout.list.items;
+        find::strip_marks(items);
+        let Some(needle) = find::find_needle(q) else {
+            return 0;
+        };
+        let hits = find::collect_hits(items, &needle);
+        if !hits.is_empty() {
+            let i = index % hits.len();
+            find::put_marks(items, &hits, i);
+            self.scroll = hits[i].y - 60;
+            self.scroll_by(0);
+        }
+        hits.len()
+    }
+    pub fn paint(&mut self) -> Vec<u8> {
+        let (w, h) = (self.env.width as usize, self.env.height as usize);
+        let mut pixels = vec![255; w * h * 4];
+        let mut t = Target {
+            buf: &mut pixels,
+            stride: w,
+            bpp: 4,
+            clip: (0, 0, w as i32, h as i32),
+            ox: 0,
+            oy: 0,
+        };
+        render::render_page(
+            &self.frame.layout,
+            &self.doc,
+            &mut t,
+            &mut self.images,
+            &UiState::default(),
+            0,
+            self.scroll,
+        );
+        pixels
+    }
+}
+fn environment(w: usize, h: usize) -> MediaEnv {
+    MediaEnv {
+        width: w.clamp(1, 4096) as f32,
+        height: h.clamp(1, 4096) as f32,
+        dark: false,
+    }
+}
+fn stylesheet(e: &smiley_web::dom::Element) -> bool {
+    e.name == "link"
+        && !e.has_attr("disabled")
+        && e.attr("rel")
+            .is_some_and(|r| r.eq_ignore_ascii_case("stylesheet"))
+}
+fn compute(
+    doc: &Document,
+    base: &str,
+    env: MediaEnv,
+    images: &Images,
+    sheets: &BTreeMap<String, String>,
+    script: Option<&mut Script>,
+) -> Frame {
+    let mut idx = RuleIndex::default();
+    idx.add_sheet(&css::parse_stylesheet(css::ua::UA_CSS), Origin::Ua, &env);
+    for n in doc.descendants(doc.root) {
+        let Some(e) = doc.element(n) else { continue };
+        if e.attr("media")
+            .is_some_and(|s| !css::media_attr_matches(s, &env))
+        {
+            continue;
+        }
+        if e.name == "style" {
+            idx.add_sheet(
+                &css::parse_stylesheet_at(&doc.text_content(n), base),
+                Origin::Author,
+                &env,
+            )
+        } else if stylesheet(e) {
+            let u = url::resolve(base, e.attr("href").unwrap_or(""));
+            if let Some(text) = sheets.get(&u) {
+                idx.add_sheet(&css::parse_stylesheet_at(text, &u), Origin::Author, &env)
+            }
+        }
+    }
+    let styles = Cascade {
+        index: &idx,
+        env,
+        state: State::none(),
+        base,
+    }
+    .compute(doc);
+    let layout = layout::layout(
+        doc,
+        &styles,
+        &render::FontMeasure,
+        images,
+        Viewport {
+            width: env.width,
+            height: env.height,
+        },
+    );
+    if let Some(s) = script {
+        s.set_rules(Arc::new(idx), env)
+    }
+    Frame { styles, layout }
+}
+struct Images {
+    base: String,
+    data: BTreeMap<String, (usize, usize, Vec<u8>)>,
+}
+impl layout::ImageInfo for Images {
+    fn natural_size(&self, u: &str) -> Option<(u32, u32)> {
+        self.data
+            .get(&url::resolve(&self.base, u))
+            .map(|(w, h, _)| (*w as u32, *h as u32))
+    }
+}
+impl render::Images for Images {
+    fn draw(
+        &mut self,
+        t: &mut Target,
+        u: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        clip: render::Clip,
+        fit: render::ImgFit,
+    ) -> bool {
+        let Some((iw, ih, data)) = self.data.get(&url::resolve(&self.base, u)) else {
+            return false;
+        };
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let (sx, sy) = (*iw as f32 / w as f32, *ih as f32 / h as f32);
+        let (sx, sy) = if fit == render::ImgFit::Cover {
+            (sx.min(sy), sx.min(sy))
+        } else {
+            (sx, sy)
+        };
+        let blend = smiley_web::paint::host().blend_over;
+        for j in y.max(clip.1)..y.saturating_add(h).min(clip.3) {
+            for i in x.max(clip.0)..x.saturating_add(w).min(clip.2) {
+                let a = (((i as f32 - x as f32 - w as f32 / 2.) * sx + *iw as f32 / 2.) as usize)
+                    .min(*iw - 1);
+                let b = (((j as f32 - y as f32 - h as f32 / 2.) * sy + *ih as f32 / 2.) as usize)
+                    .min(*ih - 1);
+                let p = &data[(b * iw + a) * 4..];
+                blend(
+                    t.buf,
+                    t.stride,
+                    t.bpp,
+                    i as usize,
+                    j as usize,
+                    &smiley_web::paint::Color::new(p[0], p[1], p[2]),
+                    if p[3] == 0 { 0 } else { p[3] as u32 + 1 },
+                );
+            }
+        }
+        true
+    }
+    fn draw_bg(
+        &mut self,
+        t: &mut Target,
+        u: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        c: render::Clip,
+        _: layout::paint::BgMode,
+        _: (i32, i32, f32, f32),
+        _: (bool, bool),
+    ) -> bool {
+        self.draw(t, u, x, y, w, h, c, render::ImgFit::Cover)
+    }
+}

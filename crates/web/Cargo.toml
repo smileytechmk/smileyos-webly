@@ -1,0 +1,60 @@
+[package]
+name = "smiley-web"
+version = "0.1.0"
+edition = "2021"
+description = "Webly web engine: HTML parser, DOM, CSS cascade and layout (no_std + alloc, host-testable)."
+license-file = "../../LICENSE"
+publish = false
+
+[features]
+default = []
+# Rasterizer for display lists (host-provided fonts and primitives).
+render = ["dep:webly-paint"]
+# JavaScript: DOM bindings + event loop on top of smiley-js.
+js = ["smiley-js", "dep:sha2", "dep:aes", "dep:ghash"]
+# host measurements: exact step / step pair counts in the JSPROF report
+opstats = ["js", "smiley-js/opstats"]
+
+[dependencies]
+libm = "0.2"
+hashbrown = { version = "0.15", default-features = false }
+smallvec = { version = "1.13", default-features = false }
+webly-paint = { path = "../paint", optional = true }
+smiley-js = { path = "../js", optional = true }
+# crypto.subtle (script/webcrypto.rs): the same crates the kernel's TLS already builds
+sha2 = { version = "0.10", default-features = false, optional = true }
+aes = { version = "0.8", default-features = false, optional = true }
+ghash = { version = "0.5", default-features = false, optional = true }
+
+[dev-dependencies]
+webly-software = { path = "../software" }
+png = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[[example]]
+name = "shot"
+required-features = ["render"]
+
+[[example]]
+name = "scrollcheck"
+required-features = ["render"]
+
+[[example]]
+name = "repaintcheck"
+required-features = ["render"]
+
+[[example]]
+name = "revealcheck"
+required-features = ["render"]
+
+[[example]]
+name = "jsshot"
+required-features = ["js", "render"]
+
+[[example]]
+name = "items"
+required-features = ["render"]
+
+[[example]]
+name = "perfbench"
+required-features = ["render"]

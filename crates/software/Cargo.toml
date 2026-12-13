@@ -1,0 +1,10 @@
+[package]
+name = "webly-software"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+webly-paint = { path = "../paint" }
+fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
