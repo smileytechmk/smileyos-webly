@@ -35,22 +35,30 @@ enum Network {
     c.timeoutIntervalForResource = 24
     return URLSession(configuration: c)
   }()
-  static func get(_ url: URL, origin: URL? = nil, image: Bool = false) async throws -> (URL, Data) {
+  enum Resource { case document, stylesheet, image, search, thumbnail }
+  static func get(_ url: URL, origin: URL? = nil, kind: Resource = .document) async throws -> (
+    URL, Data
+  ) {
     guard secure(url), origin.map({ sameOrigin($0, url) }) ?? true else {
       throw URLError(.unsupportedURL)
     }
-    let (stream, response) = try await session.bytes(
-      for: URLRequest(url: url), delegate: Redirects(origin))
+    var request = URLRequest(url: url)
+    if kind == .search || kind == .thumbnail {
+      request.setValue("Webly/0.1 (macOS developer preview)", forHTTPHeaderField: "User-Agent")
+    }
+    let (stream, response) = try await session.bytes(for: request, delegate: Redirects(origin))
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
       let final = http.url, secure(final)
     else { throw URLError(.badServerResponse) }
     let type = http.mimeType ?? ""
-    guard
-      image
-        ? type.hasPrefix("image/")
-        : origin == nil
-          ? ["text/html", "application/xhtml+xml"].contains(type) : type == "text/css"
-    else { throw URLError(.cannotDecodeContentData) }
+    let accepted: Bool
+    switch kind {
+    case .document: accepted = ["text/html", "application/xhtml+xml"].contains(type)
+    case .stylesheet: accepted = type == "text/css"
+    case .image, .thumbnail: accepted = type.hasPrefix("image/")
+    case .search: accepted = type == "application/json"
+    }
+    guard accepted else { throw URLError(.cannotDecodeContentData) }
     let max = origin == nil ? 8 << 20 : 2 << 20
     guard response.expectedContentLength <= max else { throw URLError(.dataLengthExceedsMaximum) }
     var data = Data()
@@ -61,7 +69,7 @@ enum Network {
     }
     return (final, data)
   }
-  static func image(_ data: Data) async -> (Int, Int, Data)? {
+  static func preview(_ data: Data) async -> CGImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
       let im = CGImageSourceCreateThumbnailAtIndex(
         source, 0,
@@ -71,6 +79,10 @@ enum Network {
           kCGImageSourceCreateThumbnailWithTransform: true,
         ] as CFDictionary)
     else { return nil }
+    return im
+  }
+  static func image(_ data: Data) async -> (Int, Int, Data)? {
+    guard let im = await preview(data) else { return nil }
     let w = im.width
     let h = im.height
     var bytes = Data(count: w * h * 4)
