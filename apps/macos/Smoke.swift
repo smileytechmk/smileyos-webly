@@ -19,6 +19,113 @@ extension App {
       exit(1)
     }
     let root = tab.window.contentView!
+    @MainActor func check(_ condition: Bool, _ reason: String) {
+      if !condition {
+        print("Browsing test failed", reason, tab.status.stringValue, tab.canvas.scroll)
+        exit(1)
+      }
+    }
+    @MainActor func eventually(_ reason: String, _ f: () -> Bool) async {
+      for _ in 0..<400 {
+        if f() { return }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+      }
+      check(false, reason)
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    tab.window.makeKeyAndOrderFront(nil)
+    await eventually("Activate test window") { tab.window.isKeyWindow }
+    let canvas = tab.canvas
+    @MainActor func mouse(
+      _ type: NSEvent.EventType, _ p: NSPoint, count: Int = 1, flags: NSEvent.ModifierFlags = []
+    ) {
+      let location = canvas.convert(p, to: nil)
+      guard
+        let e = NSEvent.mouseEvent(
+          with: type, location: location, modifierFlags: flags,
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: tab.window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: count, pressure: 1)
+      else { exit(1) }
+      if tab.window.isKeyWindow {
+        tab.window.sendEvent(e)
+      } else {
+        // Native dispatch ignores clicks in background smoke-test windows.
+        switch type {
+        case .leftMouseDown: canvas.mouseDown(with: e)
+        case .leftMouseDragged: canvas.mouseDragged(with: e)
+        case .leftMouseUp: canvas.mouseUp(with: e)
+        default: exit(1)
+        }
+      }
+    }
+    @MainActor func gesture(_ r: NSRect, clicks: Int = 1, drag: Bool = true, reverse: Bool = false)
+    {
+      let left = NSPoint(x: r.minX + 0.5, y: r.midY)
+      let right = NSPoint(x: r.maxX - 0.5, y: r.midY)
+      let start = drag ? (reverse ? right : left) : NSPoint(x: r.midX, y: r.midY)
+      let end = drag ? (reverse ? left : right) : start
+      mouse(.leftMouseDown, start, count: clicks)
+      if drag { mouse(.leftMouseDragged, end, count: clicks) }
+      mouse(.leftMouseUp, end, count: clicks)
+    }
+    @MainActor func shortcut(_ key: String) {
+      guard
+        let e = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [.command],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: tab.window.windowNumber,
+          context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+          keyCode: key == "a" ? 0 : 8)
+      else { exit(1) }
+      if tab.window.isKeyWindow {
+        check(NSApp.mainMenu?.performKeyEquivalent(with: e) == true, "Edit shortcut " + key)
+      } else if key == "a" {
+        canvas.selectAll(nil)
+      } else {
+        canvas.copy(nil)
+      }
+    }
+    @MainActor func copyText() async -> String {
+      guard let board = testClipboard else { exit(1) }
+      board.clearContents()
+      shortcut("c")
+      await eventually("No selection on private test pasteboard") {
+        board.string(forType: .string) != nil
+      }
+      return board.string(forType: .string) ?? ""
+    }
+    let wrapper =
+      "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F%3Fa%3DC%252B%252B%26b%3D2&rut=test"
+    check(
+      (try? WebSearch.destination(wrapper)) == "https://example.org/?a=C%2B%2B&b=2",
+      "nested link encoding")
+    check(
+      (try? WebSearch.destination("https://duckduckgo.com/l/?uddg=javascript:bad")) == nil,
+      "non-HTTPS link")
+    check(
+      (try? WebSearch.destination("https://duckduckgo.com/l/?uddg=https://user:pw@example.org/"))
+        == nil, "credentials")
+    let other = "https://example.org/l/?uddg=https://example.com/"
+    check((try? WebSearch.destination(other)) == other, "unrelated link")
+    check(WebSearch.term(WebSearch.results("C++ & вода")) == "C++ & вода", "search encoding")
+    check(
+      (try? WebSearch.destination("https://duckduckgo.com/")) == Place.web.location(), "search home"
+    )
+
+    let exampleThumb = URL(
+      string: "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/28/test.png")!
+    let wiki = URL(string: "https://en.wikipedia.org/wiki/Test")!
+    check(Learning.wikipediaThumbnail(exampleThumb, from: wiki), "Commons image")
+    check(
+      !Learning.wikipediaThumbnail(exampleThumb, from: URL(string: "https://example.org/")!),
+      "foreign page image")
+    check(
+      !Learning.wikipediaThumbnail(
+        URL(string: "https://example.org/wikipedia/commons/thumb/a.png")!, from: wiki),
+      "foreign image host")
+    check(
+      !Learning.wikipediaThumbnail(
+        URL(string: "https://thumb.wikimedia.org/wikipedia/commons/thumb/../../../other")!,
+        from: wiki), "unexpected thumbnail path")
     let page = tab.startPage
     guard let icon = artwork("Webly", "icns"), icon.isValid,
       Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String == "Webly.icns",
@@ -99,8 +206,39 @@ extension App {
       print("Menu target missing")
       exit(1)
     }
+    tab.navigate("duckduckgo.com", typed: true)
+    await waitFor("Web")
+    check(
+      page.place == .web && page.search.placeholderString?.contains("web") == true,
+      "Web search home")
+    tab.start()
+    await waitFor("Webly")
     tab.navigate("webly://about/")
     await waitFor("About Webly")
+    guard let link = canvas.hits.first(where: { $0.link == home }) else { exit(1) }
+    let linkRect = canvas.viewRect(link.rect)
+    gesture(linkRect, reverse: true)
+    await eventually("Reverse drag over a link") { canvas.selected && !canvas.highlights.isEmpty }
+    let selectedLink = await copyText()
+    check(
+      selectedLink == "Back to start" && tab.window.title == "About Webly",
+      "drag navigated or failed to copy link")
+    guard let title = canvas.hits.first(where: { $0.rect.height > 34 }) else { exit(1) }
+    let titleRect = canvas.viewRect(title.rect)
+    gesture(
+      NSRect(x: titleRect.minX + 10, y: titleRect.minY, width: 20, height: titleRect.height),
+      clicks: 2, drag: false)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(await copyText() == "About", "Double click selection")
+    gesture(titleRect, clicks: 3, drag: false)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(await copyText() == "About Webly", "Triple click selection")
+    shortcut("a")
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    let allText = await copyText()
+    check(allText.contains("Webly draws this page") && allText.contains("Command-D"), "select all")
+    print("Native mouse selection, copy, select all and link dragging passed")
+
     tab.previous()
     await waitFor("Webly")
     guard tab.forward.isEnabled else {
@@ -128,6 +266,90 @@ extension App {
     tab.start()
     await waitFor("Webly")
     if CommandLine.arguments.contains("--network-test") {
+      tab.focus()
+      tab.address.stringValue = "solar system"
+      tab.go()
+      await eventually("DuckDuckGo results") {
+        !tab.refine.isHidden && tab.window.title.contains("DuckDuckGo")
+      }
+      check(tab.refine.stringValue == "solar system", "query field")
+      guard
+        let result = canvas.hits.first(where: {
+          $0.link?.hasPrefix("https://en.wikipedia.org/wiki/") == true
+        })
+      else {
+        print("No visible Wikipedia result")
+        exit(1)
+      }
+      let resultRect = canvas.viewRect(result.rect)
+      gesture(resultRect)
+      await eventually("Result selection") { canvas.selected }
+      let resultTitle = await copyText()
+      check(resultTitle.contains("Wikipedia"), "selectable search result")
+      gesture(resultRect, drag: false)
+      await eventually("Open Wikipedia result") {
+        tab.address.stringValue.hasPrefix("https://en.wikipedia.org/wiki/")
+          && tab.window.title.contains("Wikipedia")
+      }
+      await eventually("Article styles and pictures") { !tab.loading }
+      tab.command("find", ["url": "gravitationally", "index": 0])
+      await eventually("Find in article") { tab.status.stringValue.hasPrefix("Match") }
+
+      guard
+        let body = canvas.hits.first(where: {
+          $0.rect.width > 85 && $0.link == nil && $0.rect.minY > 30
+        })
+      else {
+        print("No article text")
+        exit(1)
+      }
+      gesture(canvas.viewRect(body.rect))
+      await eventually("Wikipedia selection") { canvas.selected }
+      let phrase = await copyText()
+      check(!phrase.isEmpty, "Wikipedia copy")
+
+      let beforeScroll = canvas.scroll
+      tab.wheel(240)
+      await eventually("Scroll down article") { canvas.scroll > beforeScroll }
+      check(await copyText() == phrase, "Selection lost after scrolling")
+      tab.wheel(-240)
+      await eventually("Scroll back") { canvas.scroll == beforeScroll }
+      let oldURL = tab.address.stringValue
+      guard
+        let inner = canvas.hits.first(where: {
+          $0.rect.minY > 0 && $0.link?.hasSuffix("/wiki/Sun") == true
+        })
+      else {
+        print("No inline link")
+        exit(1)
+      }
+      gesture(canvas.viewRect(inner.rect), drag: false)
+      await eventually("Follow an ordinary article link") {
+        tab.address.stringValue.hasSuffix("/wiki/Sun")
+      }
+      tab.previous()
+      await eventually("Recover article and position") {
+        tab.address.stringValue == oldURL && canvas.scroll == beforeScroll
+      }
+      print("Selection through scroll, inline article link and position recovery passed")
+      tab.previous()
+      await eventually("Back to search") {
+        tab.window.title.contains("DuckDuckGo") && !tab.refine.isHidden
+      }
+      tab.refine.stringValue = "example domain"
+      tab.refine.sendAction(tab.refine.action, to: tab.refine.target)
+      await eventually("Search again") {
+        tab.window.title.localizedCaseInsensitiveContains("example domain")
+      }
+      tab.window.setFrame(
+        NSRect(x: initial.minX, y: initial.minY, width: 560, height: initial.height), display: true)
+      await eventually("Narrow results") { canvas.page?.width == 488 }
+      check(!tab.refine.isHidden && tab.refine.frame.width > 420, "Search field on resize")
+      tab.window.setFrame(initial, display: true)
+      await eventually("Resize back") { canvas.page?.width == 968 }
+
+      print("Web results, direct link, article selection, find, Back and new search passed")
+
       tab.address.stringValue = "example.org"
       tab.go()
       await waitFor("Example Domain")
@@ -181,6 +403,7 @@ extension App {
     }
     tabs.last?.window.close()
     print("Native icon, rail, start page, layout, menus, navigation, history, pins and tabs passed")
+    testClipboard?.releaseGlobally()
     NSApp.terminate(nil)
   }
 }

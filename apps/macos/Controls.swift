@@ -114,7 +114,7 @@ final class Rail: NSView {
       return
     }
     let place = places[button.tag]
-    if place == .web { tab?.focus() } else { tab?.navigate(place.location()) }
+    tab?.navigate(place.location())
   }
   override func layout() {
     super.layout()

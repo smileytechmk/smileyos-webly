@@ -25,7 +25,7 @@ final class StartPage: NSView {
   private var thumbnails: Task<Void, Never>?
   override var isFlipped: Bool { true }
   private var onHome: Bool { place == .home }
-  private var isSearch: Bool { place == .wikipedia || place == .pictures }
+  private var isSearch: Bool { place == .wikipedia || place == .pictures || place == .web }
   private var exploring: Bool { onHome && sections.selectedSegment == 3 }
 
   func install(_ tab: Tab) {
@@ -197,12 +197,14 @@ final class StartPage: NSView {
     place = destination
     results = links
     search.stringValue = term
-    modes.selectedSegment = destination == .pictures ? 1 : 0
+    modes.selectedSegment = sources.firstIndex(of: destination) ?? 0
     sections.selectedSegment = app.visits.items.isEmpty ? 3 : 0
     heading.stringValue =
       onHome
       ? "What do you want to learn today?"
-      : (place == .pictures ? "Pictures from Wikimedia Commons" : place.title)
+      : (place == .pictures
+        ? "Pictures from Wikimedia Commons"
+        : place == .web ? "Search the web with DuckDuckGo" : place.title)
     logo.isHidden = !onHome
     for v in [box, search, submit, modes, glass] as [NSView] { v.isHidden = !onHome && !isSearch }
     sections.isHidden = !onHome

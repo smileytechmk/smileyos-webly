@@ -32,6 +32,104 @@ try:
     assert cmd('relative',by=-1)[0]['next']==home
     assert cmd('load',url=home,by=-1)[0]['forward']
     print('Worker navigation, remote script exclusion, CSS, images list, find and scrolling passed')
+    article = '''<!doctype html><title>Read</title>
+        <style>body{max-width:380px;font:18px/1.6 Arial}</style>
+        <p><a href="https://example.org/hello?x=1&amp;y=2">Open this link</a></p>
+        <aside style="float:right;width:120px">Sidebar</aside>
+        <p>Привет <b>свет</b> and <a href="/learn">words</a> followed by more text that wraps onto a new line.</p>
+        <div style="display:none">not visible</div><p><a href="#caf%C3%A9">Jump</a></p>
+        <div style="height:1200px"></div><p id="café">Landing</p><div style="height:900px"></div>'''
+    address = 'https://example.org/read'
+    info,_ = cmd('load',article.encode(),url=address)
+    assert info['title'] == 'Read' and not info['selected']
+    x,y,w,h,link = info['hits'][0]
+    assert link == 'https://example.org/hello?x=1&y=2'
+    def select(x0,y0,x1,y1,clicks=1):
+        return cmd('select',x0=x0,y0=y0,x=x1,y=y1,clicks=clicks)[0]
+    def copied():
+        return cmd('copy')[1].decode()
+    cy = y+h//2
+    for a,b in [(x,x+w),(x+w,x)]:
+        sel = select(a,cy,b,cy)
+        assert sel['selected'] and sel['highlights'] == [[x,y,w,h]], sel
+        assert copied() == 'Open this link'
+    select(x+8,cy,x+8,cy,2)
+    assert copied() == 'Open'
+    select(x+8,cy,x+8,cy,3)
+    assert copied() == 'Open this link'
+    cmd('select',mode='clear')
+    assert not copied()
+    assert cmd('click',x=x+5,y=cy)[0]['next']==link
+    cmd('select',mode='all')
+    text=copied()
+    assert 'not visible' not in text and text.count('Landing')==1
+    assert 'Привет свет and words followed by more text that wraps onto a new line.' in text, text
+    assert cmd('scroll',by=900)[0]['selected'] and copied()==text
+    # Select a wrapped paragraph without the adjacent sidebar.
+    start = next(hit for hit in info['hits'] if hit[0]==8 and hit[1]>cy)
+    end = next(hit for hit in reversed(info['hits']) if hit[4] is None)
+    select(start[0], start[1]+5, end[0]+end[2], end[1]+5)
+    assert copied()=='Привет свет and words followed by more text that wraps onto a new line.',copied()
+    select(start[0]+9,start[1]+5,start[0]+9,start[1]+5,2)
+    assert copied()=='Привет'
+    # Partial forward and reverse drags must return the same UTF-8 text.
+    a,b=start[0]+10,start[0]+42
+    select(a,start[1]+5,b,start[1]+5)
+    partial=copied()
+    select(b,start[1]+5,a,start[1]+5)
+    assert copied()==partial and 0<len(partial)<6 and partial in 'Привет'
+    select(x,cy,end[0]+end[2],end[1]+5)
+    before=copied()
+    cmd('css', b'p {font-size:17px}',url='https://example.org/test.css')
+    assert cmd('draw')[0]['selected'] and copied()==before
+    assert not cmd('scroll',by=0)[0]['highlights']
+    assert cmd('scroll',by=-900)[0]['highlights']
+    cmd('select',mode='all')
+    cmd('scroll',by=-900)
+    assert cmd('find',url='Landing',index=0)[0]['count']==1
+    cmd('select',mode='all')
+    assert copied()==text
+    cmd('scroll',by=-10000)
+    ax,ay,aw,ah,_ = next(r for r in info['hits'] if r[4] and '#' in r[4])
+    jumped,_=cmd('click',x=ax+2,y=ay+ah//2)
+    assert jumped['scroll']>1000 and not jumped['selected'] and not jumped['next']
+    cmd('load',url=home)
+    assert not copied()
+    assert cmd('relative',by=-1)[0]['next']==address
+    restored,_=cmd('load',article.encode(),url=address,by=-1)
+    assert restored['scroll']==jumped['scroll'] and restored['forward']
+    assert cmd('load', article.encode(), url=address+'#caf%C3%A9')[0]['scroll']==jumped['scroll']
+    assert cmd('load', article.encode(), url=address, initialAnchor='café')[0]['scroll']==jumped['scroll']
+    assert cmd('load', article.encode(), url=address+'#missing')[0]['scroll']==0
+    print('Worker link hits, reverse selection, word, line, Unicode, wrap, scroll, anchor and restoration passed')
+    # No scripts execute. Keep usable fallback text and links, plus named
+    # placeholder cards for controls which cannot run in the static host.
+    media=b'''<!doctype html><title>Unsupported</title><style>body{margin:0}</style>
+    <canvas width=320 height=140><a href="/alternative">Open description</a></canvas>
+    <video controls width=320 height=140></video><audio controls></audio>
+    <iframe width=320 height=140 src="https://example.org/frame"></iframe>
+    <object data="embed.pdf"><a href="/guide">Open guide</a></object>'''
+    info,_=cmd('load',media,url=address)
+    for feature in ('Canvas graphics','Video is not','Audio is not','Embedded pages'):
+        assert cmd('find',url=feature)[0]['count']>=1,feature
+    assert cmd('find',url='Coming soon')[0]['count']>=5
+    cmd('select',mode='all')
+    assert 'Open description' in copied() and 'Open guide' in copied()
+    info,_=cmd('load',b'<title>Test</title><div id="app"></div><script src="/app.js"></script>',url=address)
+    assert 'Interactive page' in info['title']
+    assert cmd('find',url='Coming soon')[0]['count']==1
+    info,_=cmd('load',b'<title>Fallback</title><body><noscript><a href="/plain">Readable version</a></noscript><script src="/app.js"></script>',url=address)
+    assert info['hits'][0][4]=='https://example.org/plain',info
+    for name in ('audio','video','pdf','other'):
+        info,_=cmd('load',url=address,unsupported=name)
+        assert cmd('find',url='Unsupported feature')[0]['count']==1
+        assert cmd('find',url='Coming soon')[0]['count']==1
+    print('Worker placeholders, static links and script-only fallback passed')
+    cmd('load',b'<body style="margin:0"><input type="text" style="width:160px;height:36px">',url=address)
+    assert cmd('click',x=16,y=16)[0]['unsupportedControl']
+    cmd('load',b'<body style="margin:0"><input type="checkbox">',url=address)
+    assert not cmd('click',x=8,y=8)[0].get('unsupportedControl')
+    print('Static form feedback passed')
 finally:
     proc.stdin.close()
     proc.wait(timeout=5)

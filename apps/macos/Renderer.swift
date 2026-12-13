@@ -3,7 +3,7 @@ import AppKit
 typealias Fields = [String: Any]
 struct Reply {
   let info: Fields
-  let pixels: Data
+  let payload: Data
 }
 
 // Pipe operations are serialized on queue. Process termination can interrupt a blocked read.
@@ -58,7 +58,7 @@ final class Renderer: @unchecked Sendable {
           guard let info = try JSONSerialization.jsonObject(with: frame(2 << 20)) as? Fields else {
             throw CocoaError(.fileReadCorruptFile)
           }
-          continuation.resume(returning: Reply(info: info, pixels: try frame(64 << 20)))
+          continuation.resume(returning: Reply(info: info, payload: try frame(64 << 20)))
         } catch { continuation.resume(throwing: error) }
       }
     }

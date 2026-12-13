@@ -42,7 +42,37 @@ fn context(frame: &Frame, env: MediaEnv, scroll: i32) -> PageCtx<'_> {
 }
 impl Page {
     pub fn new(base: &str, html: &str, w: usize, h: usize) -> Self {
-        let doc = smiley_web::html::parse(html);
+        Self::from_document(base, smiley_web::html::parse(html), w, h)
+    }
+    pub fn static_page(base: &str, html: &str, w: usize, h: usize) -> Self {
+        use layout::paint::Item;
+        let mut doc = smiley_web::html::parse(html);
+        crate::preview::prepare(&mut doc);
+        let page = Self::from_document(base, doc, w, h);
+        let list = &page.frame.layout.list;
+        let content = list
+            .items
+            .iter()
+            .chain(list.fixed.iter())
+            .any(|item| match item {
+                Item::Text { text, color, .. } => {
+                    color.a > 0 && !matches!(text.trim(), "" | "Loading…" | "Loading...")
+                }
+                Item::Image { w, h, .. } => *w >= 40 && *h >= 24,
+                Item::Widget { .. } => true,
+                _ => false,
+            });
+        if !content
+            && page
+                .doc
+                .descendants(page.doc.root)
+                .any(|id| page.doc.is_tag(id, "script"))
+        {
+            return crate::preview::unsupported(base, "script", w, h);
+        }
+        page
+    }
+    fn from_document(base: &str, doc: Document, w: usize, h: usize) -> Self {
         let env = environment(w, h);
         let images = Images {
             base: base.into(),
@@ -157,15 +187,53 @@ impl Page {
             (self.frame.layout.height - self.env.height).max(0.) as i32,
         )
     }
-    pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
-        let n = interaction::hit(
+    pub fn text_map(&self) -> crate::selection::TextMap {
+        crate::selection::TextMap::new(
+            &self.frame.layout.list.items,
+            self.env.width as i32,
+            &self.doc,
+            &self.frame.styles,
+        )
+    }
+    pub fn link_for(&self, node: smiley_web::dom::NodeId) -> Option<String> {
+        interaction::link(&self.doc, node, &self.base).map(|(_, u)| u)
+    }
+    fn hit(&self, x: f32, y: f32) -> smiley_web::dom::NodeId {
+        interaction::hit(
             &self.doc,
             &self.frame.layout,
             Some(&self.frame.styles),
             x,
             y,
             self.scroll as f32,
-        );
+        )
+    }
+    pub fn unsupported_control(&self, x: f32, y: f32) -> bool {
+        if self.script.is_some() {
+            return false;
+        }
+        let mut n = self.hit(x, y);
+        while n != NONE {
+            match self.doc.tag(n) {
+                "input" => {
+                    return !matches!(
+                        self.doc
+                            .attr(n, "type")
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "checkbox" | "radio"
+                    )
+                }
+                "textarea" | "select" | "button" => return true,
+                "a" => return false,
+                _ => n = self.doc.node(n).parent,
+            }
+        }
+        false
+    }
+    pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
+        let n = self.hit(x, y);
         if n == NONE {
             return None;
         }
@@ -184,19 +252,30 @@ impl Page {
             }
         }
         if let Some(t) = interaction::toggle_target(&self.doc, n).first() {
-            interaction::apply_toggle(&mut self.doc, *t)
+            interaction::apply_toggle(&mut self.doc, *t);
+            self.refresh();
         }
         if let Some((_, u)) = link {
             if let Some((p, id)) = u.split_once('#') {
                 if self.base.split('#').next() == Some(p) {
-                    self.scroll = self.rect(id).map_or(0, |r| r.1 as i32);
-                    self.scroll_by(0);
+                    self.jump_to(id);
                     return None;
                 }
             }
             return Some(u);
         }
         None
+    }
+    pub fn jump_to(&mut self, fragment: &str) {
+        let id = url::percent_decode(fragment);
+        if id.is_empty() {
+            self.scroll = 0;
+        } else if let Some(rect) = self.rect(&id) {
+            self.scroll = rect.1 as i32;
+        } else if id.eq_ignore_ascii_case("top") {
+            self.scroll = 0;
+        }
+        self.scroll_by(0);
     }
     pub fn search(&mut self, q: &str, index: usize) -> usize {
         let items = &mut self.frame.layout.list.items;

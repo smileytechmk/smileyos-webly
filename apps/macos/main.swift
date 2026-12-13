@@ -2,36 +2,6 @@ import AppKit
 
 let home = "webly://home/"
 
-final class Canvas: NSView {
-  weak var tab: Tab?
-  var page: CGImage? { didSet { needsDisplay = true } }
-  override var acceptsFirstResponder: Bool { true }
-  override func draw(_ dirtyRect: NSRect) {
-    NSColor.textBackgroundColor.setFill()
-    // AppKit may invalidate a region larger than the page. Painting the
-    // entire dirty rect can cover sibling controls above the document.
-    bounds.intersection(dirtyRect).fill()
-    if let page { NSGraphicsContext.current?.cgContext.draw(page, in: bounds) }
-  }
-  override func mouseDown(with event: NSEvent) {
-    window?.makeFirstResponder(self)
-    let p = convert(event.locationInWindow, from: nil)
-    tab?.command("click", ["x": p.x, "y": bounds.height - p.y])
-  }
-  override func scrollWheel(with event: NSEvent) {
-    tab?.wheel(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 32))
-  }
-  override func keyDown(with event: NSEvent) {
-    switch event.keyCode {
-    case 125: tab?.wheel(48)
-    case 126: tab?.wheel(-48)
-    case 121, 49: tab?.wheel(bounds.height * 0.85)
-    case 116: tab?.wheel(-bounds.height * 0.85)
-    default: super.keyDown(with: event)
-    }
-  }
-}
-
 @MainActor final class Tab: NSObject, NSWindowDelegate {
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 1040, height: 730),
@@ -39,11 +9,14 @@ final class Canvas: NSView {
   let canvas = Canvas(), address = NSTextField(), status = NSTextField(labelWithString: "")
   let back = NSButton(), forward = NSButton(), star = NSButton(), reload = NSButton()
   let rail = Rail(), startPage = StartPage(), browserPage = NSScrollView()
+  let refine = NSSearchField()
+  private var pageTop: NSLayoutConstraint!
   private var worker: Renderer?
   private var current = "", serial = 0, scroll: CGFloat = 0
   private var pending: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
   private var drawing = false, ready = false
+  private(set) var loading = false
   private var query = "", index = 0
   var bookmarks: [String] {
     get { app.testPins ?? UserDefaults.standard.stringArray(forKey: "WeblyBookmarks") ?? [] }
@@ -55,7 +28,7 @@ final class Canvas: NSView {
       }
     }
   }
-  @MainActor func show(after parent: NSWindow? = nil) {
+  @MainActor func show(after parent: NSWindow? = nil, at initial: String = home) {
     window.isReleasedWhenClosed = false
     window.tabbingIdentifier = "Webly"
     window.tabbingMode = .preferred
@@ -176,15 +149,27 @@ final class Canvas: NSView {
     status.textColor = .secondaryLabelColor
     status.font = .systemFont(ofSize: 11)
     status.lineBreakMode = .byTruncatingTail
-    for v in [canvas, browserPage, rail, bar, status] as [NSView] {
+    refine.isHidden = true
+    refine.placeholderString = "Search DuckDuckGo"
+    refine.setAccessibilityLabel("Search DuckDuckGo")
+    refine.sendsWholeSearchString = true
+    refine.sendsSearchStringImmediately = false
+    refine.target = self
+    refine.action = #selector(searchAgain)
+    for v in [canvas, browserPage, rail, bar, status, refine] as [NSView] {
       v.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(v)
     }
+    pageTop = canvas.topAnchor.constraint(equalTo: bar.bottomAnchor)
     NSLayoutConstraint.activate([
       bar.topAnchor.constraint(equalTo: root.topAnchor),
       bar.leftAnchor.constraint(equalTo: root.leftAnchor),
       bar.rightAnchor.constraint(equalTo: root.rightAnchor),
-      canvas.topAnchor.constraint(equalTo: bar.bottomAnchor),
+      pageTop,
+      refine.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+      refine.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: 18),
+      refine.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+      refine.heightAnchor.constraint(equalToConstant: 28),
       rail.leftAnchor.constraint(equalTo: root.leftAnchor),
       rail.widthAnchor.constraint(equalToConstant: 72),
       rail.topAnchor.constraint(equalTo: bar.bottomAnchor),
@@ -206,7 +191,23 @@ final class Canvas: NSView {
     if parent == nil && window.tabGroup?.isTabBarVisible != true { window.toggleTabBar(nil) }
     bindMenus()
     root.layoutSubtreeIfNeeded()
-    navigate(home)
+    navigate(initial)
+  }
+  @objc func searchAgain() {
+    let term = refine.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !term.isEmpty { navigate(WebSearch.results(term)) }
+  }
+  func writeClipboard(_ text: String) {
+    guard !text.isEmpty else { return }
+    let board = app.testClipboard ?? NSPasteboard.general
+    board.clearContents()
+    board.setString(text, forType: .string)
+  }
+  private func searchBar(_ term: String?) {
+    refine.isHidden = term == nil
+    refine.stringValue = term ?? ""
+    pageTop.constant = term == nil ? 0 : 44
+    window.contentView?.layoutSubtreeIfNeeded()
   }
   func windowDidBecomeKey(_ notification: Notification) {
     bindMenus()
@@ -225,6 +226,7 @@ final class Canvas: NSView {
     serial += 1
     pending?.cancel()
     resizeTask?.cancel()
+    canvas.endGesture()
     startPage.cancelThumbnails()
     worker?.stop()
     worker = nil
@@ -316,8 +318,16 @@ final class Canvas: NSView {
     q.merge(params) { _, new in new }
     let r = try await worker.request(q, data)
     guard serial == generation else { throw CancellationError() }
-    if !r.pixels.isEmpty {
-      guard r.pixels.count == w * h * 4, let provider = CGDataProvider(data: r.pixels as CFData),
+    if op == "copy" {
+      if r.info["tooLarge"] as? Bool == true {
+        status.stringValue = "Select less text to copy."
+      } else if let text = String(data: r.payload, encoding: .utf8) {
+        writeClipboard(text)
+      }
+      return r.info
+    }
+    if !r.payload.isEmpty {
+      guard r.payload.count == w * h * 4, let provider = CGDataProvider(data: r.payload as CFData),
         let image = CGImage(
           width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
           space: CGColorSpaceCreateDeviceRGB(),
@@ -325,11 +335,13 @@ final class Canvas: NSView {
             .byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue),
           ], provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
       else { throw CocoaError(.fileReadCorruptFile) }
-      canvas.page = image
+      canvas.update(r.info, image: image)
       let title = r.info["title"] as? String ?? ""
       window.title = title.isEmpty ? "Webly" : title
       back.isEnabled = r.info["back"] as? Bool ?? false
       forward.isEnabled = r.info["forward"] as? Bool ?? false
+    } else if r.info["selected"] != nil {
+      canvas.update(r.info)
     }
     return r.info
   }
@@ -340,6 +352,9 @@ final class Canvas: NSView {
       do {
         let info = try await send(op, args, Data(), gen)
         if let url = info["next"] as? String { navigate(url, by: args["by"] as? Int) }
+        if info["unsupportedControl"] as? Bool == true {
+          status.stringValue = "Unsupported form control · Coming soon"
+        }
         if let n = info["count"] as? Int {
           status.stringValue =
             n == 0 ? "No matches" : "Match \(((args["index"] as? Int ?? 0)%n)+1) of \(n)"
@@ -356,9 +371,10 @@ final class Canvas: NSView {
     if worker?.isRunning != true {
       worker = nil
       current = ""
-      canvas.page = nil
+      canvas.reset()
     }
     ready = !current.isEmpty
+    searchBar(WebSearch.term(current))
     address.stringValue = current
     status.stringValue = "Couldn’t load page. " + error.localizedDescription
   }
@@ -367,14 +383,17 @@ final class Canvas: NSView {
     pending?.cancel()
     let gen = serial
     ready = false
+    loading = true
     scroll = 0
     drawing = false
     query = ""
     index = 0
+    canvas.endGesture()
     status.stringValue = "Loading…"
     window.makeFirstResponder(nil)
     address.stringValue = current
     pending = Task { @MainActor in
+      defer { if gen == serial { loading = false } }
       do {
         try Task.checkCancellation()
         if worker == nil { worker = try Renderer() }
@@ -384,8 +403,10 @@ final class Canvas: NSView {
           guard let address = resolved["next"] as? String else { throw URLError(.badURL) }
           destination = address
         }
+        destination = try WebSearch.destination(destination)
         var final = destination
         var data = Data()
+        var unsupported: String?
         let native = demo ? nil : Place.parse(destination)
         var results: [Link] = []
         if let (place, term) = native {
@@ -396,16 +417,38 @@ final class Canvas: NSView {
           }
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
-          let result = try await Network.get(u)
-          final = result.0.absoluteString
-          data = result.1
+          do {
+            let result = try await Network.get(u)
+            final = result.0.absoluteString
+            data = result.1
+          } catch let response as Network.UnsupportedDocument {
+            final = response.url.absoluteString
+            unsupported = response.format
+          }
         }
+        guard serial == gen else { return }
+        let searchTerm = WebSearch.term(final)
+        if searchTerm != nil {
+          try WebSearch.style(&data)
+        } else if !data.isEmpty {
+          WebSearch.staticLayout(&data, url: final)
+        }
+        searchBar(searchTerm)
         var params: Fields = ["url": final]
+        if let unsupported { params["unsupported"] = unsupported }
         if let by { params["by"] = by }
+        // Vector's contents sidebar stacks above the article in our layout.
+        // Start at the heading, keeping the index available by scrolling up.
+        if let u = URL(string: final), u.host?.lowercased().hasSuffix(".wikipedia.org") == true,
+          u.path.hasPrefix("/wiki/") || u.query?.hasPrefix("curid=") == true
+        {
+          params["initialAnchor"] = "firstHeading"
+        }
         let info = try await send("load", params, data, gen)
         current = final
         address.stringValue = final
         ready = true
+        canvas.endGesture()
         startPage.cancelThumbnails()
         browserPage.isHidden = native == nil
         canvas.isHidden = native != nil
@@ -437,16 +480,23 @@ final class Canvas: NSView {
         else { return }
         var used = 0
         var count = 0
+        var thumbnails = 0
         for resource in resources {
           try Task.checkCancellation()
-          guard let path = resource["url"] as? String, let sub = URL(string: path),
-            sameOrigin(sub, u)
-          else { continue }
+          guard let path = resource["url"] as? String, let sub = URL(string: path) else { continue }
           let img = resource["image"] as? Bool ?? false
-          guard
-            let (_, bytes) = try? await Network.get(
-              sub, origin: u, kind: img ? .image : .stylesheet)
-          else {
+          let bytes: Data
+          if sameOrigin(sub, u) {
+            guard
+              let response = try? await Network.get(
+                sub, origin: u, kind: img ? .image : .stylesheet)
+            else { continue }
+            bytes = response.1
+          } else if img && thumbnails < 8 && Learning.wikipediaThumbnail(sub, from: u) {
+            thumbnails += 1
+            guard let preview = try? await Learning.thumbnail(sub) else { continue }
+            bytes = preview
+          } else {
             continue
           }
           if img {
@@ -462,7 +512,7 @@ final class Canvas: NSView {
           count += 1
           if count == 1 || count % 4 == 0 { _ = try await send("draw", [:], Data(), gen) }
         }
-        if count > 1 { _ = try await send("draw", [:], Data(), gen) }
+        if count > 1 && count % 4 != 0 { _ = try await send("draw", [:], Data(), gen) }
       } catch { if gen == serial { failure(error) } }
     }
   }
@@ -470,14 +520,16 @@ final class Canvas: NSView {
 @MainActor final class App: NSObject, NSApplicationDelegate {
   var tabs: [Tab] = []
   // Exercise pinning without reading or editing the user's real list.
+  let testClipboard =
+    CommandLine.arguments.contains("--smoke-test") ? NSPasteboard.withUniqueName() : nil
   var testPins: [String]? = CommandLine.arguments.contains("--smoke-test") ? [] : nil
   var visits = Visits()
   func updateLibraries() { for tab in tabs { tab.refreshLibrary() } }
   var commands: [NSMenuItem] = []
-  @MainActor func open(_ after: NSWindow? = nil) {
+  @MainActor func open(_ after: NSWindow? = nil, address: String = home) {
     let t = Tab()
     tabs.append(t)
-    t.show(after: after)
+    t.show(after: after, at: address)
   }
   @objc func newWindow() { open() }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

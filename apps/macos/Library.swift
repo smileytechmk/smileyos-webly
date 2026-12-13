@@ -54,7 +54,7 @@ enum Place: String {
   }
   static func parse(_ address: String) -> (Place, String)? {
     guard let p = URLComponents(string: address), p.scheme == "webly", let host = p.host,
-      let place = Place(rawValue: host), place != .web, p.user == nil, p.password == nil,
+      let place = Place(rawValue: host), p.user == nil, p.password == nil,
       p.port == nil, p.fragment == nil, p.path.isEmpty || p.path == "/"
     else { return nil }
     let term = p.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
@@ -108,13 +108,20 @@ enum Learning {
     }
   }
 
+  static func isCommonsImage(_ url: URL) -> Bool {
+    secure(url) && (url.port == nil || url.port == 443)
+      && ["thumb.wikimedia.org", "upload.wikimedia.org"].contains(url.host?.lowercased() ?? "")
+      && url.standardized.path.hasPrefix("/wikipedia/commons/")
+  }
+
+  static func wikipediaThumbnail(_ url: URL, from page: URL) -> Bool {
+    secure(page) && (page.port == nil || page.port == 443)
+      && page.host?.lowercased().hasSuffix(".wikipedia.org") == true
+      && isCommonsImage(url) && url.standardized.path.hasPrefix("/wikipedia/commons/thumb/")
+  }
+
   static func thumbnail(_ url: URL) async throws -> Data {
-    guard secure(url), url.port == nil || url.port == 443,
-      ["thumb.wikimedia.org", "upload.wikimedia.org"].contains(url.host?.lowercased() ?? ""),
-      url.path.hasPrefix("/wikipedia/commons/")
-    else {
-      throw URLError(.unsupportedURL)
-    }
+    guard isCommonsImage(url) else { throw URLError(.unsupportedURL) }
     return try await Network.get(url, origin: url, kind: .thumbnail).1
   }
 }

@@ -68,35 +68,45 @@ pub mod address;
 pub mod find;
 pub mod interaction;
 pub mod page;
+pub mod preview;
 pub mod reader;
+pub mod selection;
 pub use page::Page;
 
 use alloc::vec::Vec;
 /// Apply only successful navigations. A failed request leaves the cursor untouched.
 #[derive(Default)]
 pub struct History {
-    entries: Vec<String>,
+    entries: Vec<(String, i32)>,
     cursor: usize,
 }
 impl History {
     pub fn current(&self) -> Option<&str> {
-        self.entries.get(self.cursor).map(String::as_str)
+        self.entries.get(self.cursor).map(|e| e.0.as_str())
     }
     pub fn relative(&self, delta: isize) -> Option<&str> {
         self.entries
             .get(self.cursor.checked_add_signed(delta)?)
-            .map(String::as_str)
+            .map(|e| e.0.as_str())
+    }
+    pub fn save_scroll(&mut self, scroll: i32) {
+        if let Some(entry) = self.entries.get_mut(self.cursor) {
+            entry.1 = scroll;
+        }
+    }
+    pub fn scroll(&self) -> i32 {
+        self.entries.get(self.cursor).map_or(0, |e| e.1)
     }
     pub fn commit(&mut self, url: String, delta: Option<isize>) {
         if let Some(i) = delta
             .and_then(|n| self.cursor.checked_add_signed(n))
             .filter(|&i| i < self.entries.len())
         {
-            self.entries[i] = url;
+            self.entries[i].0 = url;
             self.cursor = i;
         } else if self.current() != Some(&url) {
             self.entries.truncate(self.cursor + 1);
-            self.entries.push(url);
+            self.entries.push((url, 0));
             if self.entries.len() > 256 {
                 self.entries.remove(0);
             }

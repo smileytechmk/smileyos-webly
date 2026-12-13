@@ -23,6 +23,10 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
     let mut history = History::default();
     let mut page = Page::new(HOME, "", 1, 1);
     let mut dirty = false;
+    let mut text = page.text_map();
+    let mut viewport = (1, 1);
+    let mut restore = None;
+    let mut anchor: Option<String> = None;
     loop {
         let q: Value = serde_json::from_slice(&receive(input, 65536)?)?;
         let op = q["op"].as_str().unwrap_or("");
@@ -32,6 +36,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
         let h = q["h"].as_u64().unwrap_or(1).clamp(1, 4096) as usize;
         let mut reply = json!({});
         let mut paint = false;
+        let mut reflow = false;
+        let mut selection_changed = false;
+        let mut payload = Vec::new();
         match op {
             "resolve" => {
                 let target = match u.trim() {
@@ -46,15 +53,26 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 reply["next"] = json!(history.relative(q["by"].as_i64().unwrap_or(0) as isize))
             }
             "load" => {
+                history.save_scroll(page.scroll);
                 page = if let Some(html) = bundled(u) {
                     let mut p = Page::new(u, html, w, h);
                     p.run_trusted(|| 0.);
                     p
+                } else if let Some(kind) = q["unsupported"].as_str() {
+                    webly_browser::preview::unsupported(u, kind, w, h)
                 } else {
-                    Page::new(u, &String::from_utf8_lossy(&body), w, h)
+                    Page::static_page(u, &String::from_utf8_lossy(&body), w, h)
                 };
                 dirty = false;
-                history.commit(u.into(), q["by"].as_i64().map(|n| n as isize));
+                let delta = q["by"].as_i64().map(|n| n as isize);
+                history.commit(u.into(), delta);
+                restore = delta.map(|_| history.scroll());
+                anchor = u
+                    .split_once('#')
+                    .map(|(_, fragment)| fragment)
+                    .or_else(|| q["initialAnchor"].as_str())
+                    .map(str::to_owned);
+                reflow = true;
                 reply["resources"] = json!(page
                     .resources()
                     .into_iter()
@@ -71,39 +89,104 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 dirty = true;
             }
             "draw" => paint = true,
+            "select" => {
+                anchor = None;
+                restore = None;
+                let coord = |key: &str| q[key].as_f64().unwrap_or(0.).round() as i32;
+                match q["mode"].as_str() {
+                    Some("all") => text.select_all(),
+                    Some("clear") => text.clear(),
+                    _ => text.select(
+                        (coord("x0"), coord("y0")),
+                        (coord("x"), coord("y")),
+                        q["clicks"].as_u64().unwrap_or(1) as u32,
+                    ),
+                }
+                selection_changed = true;
+            }
+            "copy" => {
+                // UTF-8 in the second frame. Never include document text in logs.
+                if let Some(s) = text.copy(8 << 20) {
+                    payload = s.into_bytes();
+                } else {
+                    reply["tooLarge"] = json!(true);
+                }
+            }
             "scroll" => {
+                restore = None;
+                anchor = None;
                 page.scroll_by(q["by"].as_i64().unwrap_or(0) as i32);
                 paint = true;
             }
             "find" => {
+                restore = None;
+                anchor = None;
                 reply["count"] = json!(page.search(u, q["index"].as_u64().unwrap_or(0) as usize));
                 paint = true;
             }
             "click" => {
-                reply["next"] = json!(page.click(
-                    q["x"].as_f64().unwrap_or(0.) as f32,
-                    q["y"].as_f64().unwrap_or(0.) as f32
-                ));
+                restore = None;
+                anchor = None;
+                text.clear();
+                selection_changed = true;
+                let x = q["x"].as_f64().unwrap_or(0.) as f32;
+                let y = q["y"].as_f64().unwrap_or(0.) as f32;
+                if page.unsupported_control(x, y) {
+                    reply["unsupportedControl"] = json!(true);
+                }
+                reply["next"] = json!(page.click(x, y));
                 paint = reply["next"].is_null();
+                reflow = paint;
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
-        let pixels = if paint {
+        if paint {
             if dirty {
                 page.refresh();
+                reflow = true;
                 dirty = false
             }
             page.resize(w, h);
+            if reflow || viewport != (w, h) {
+                let mut next = page.text_map();
+                if op != "load" {
+                    next.restore_from(&text);
+                }
+                text = next;
+                viewport = (w, h);
+                if let Some(y) = restore {
+                    page.scroll_by(y - page.scroll);
+                } else if let Some(id) = &anchor {
+                    page.jump_to(id);
+                }
+            }
+            // Compact cursor and link regions for the visible viewport only.
+            // Limit metadata even if a document contains thousands of long URLs.
+            let mut budget = 128 << 10;
+            let mut hits = Vec::new();
+            for ([x, y, width, height], node) in text.visible(page.scroll, h as i32).take(2048) {
+                let link = page.link_for(node).filter(|link| link.len() <= budget);
+                if let Some(u) = &link {
+                    budget -= u.len();
+                }
+                hits.push(json!([x, y, width, height, link]));
+            }
+            reply["hits"] = Value::Array(hits);
             reply["title"] = json!(page.doc.title().chars().take(128).collect::<String>());
             reply["back"] = json!(history.relative(-1).is_some());
             reply["forward"] = json!(history.relative(1).is_some());
             reply["scroll"] = json!(page.scroll);
-            page.paint()
-        } else {
-            Vec::new()
-        };
+            payload = page.paint();
+        }
+        if paint || selection_changed {
+            reply["selected"] = json!(text.has_selection());
+            reply["highlights"] = json!(text
+                .highlights(page.scroll, h as i32)
+                .take(4096)
+                .collect::<Vec<_>>());
+        }
         send(out, &serde_json::to_vec(&reply)?)?;
-        send(out, &pixels)?;
+        send(out, &payload)?;
         out.flush()?;
     }
 }

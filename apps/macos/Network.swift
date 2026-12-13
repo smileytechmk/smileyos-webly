@@ -35,6 +35,10 @@ enum Network {
     c.timeoutIntervalForResource = 24
     return URLSession(configuration: c)
   }()
+  struct UnsupportedDocument: Error {
+    let url: URL
+    let format: String
+  }
   enum Resource { case document, stylesheet, image, search, thumbnail }
   static func get(_ url: URL, origin: URL? = nil, kind: Resource = .document) async throws -> (
     URL, Data
@@ -58,7 +62,16 @@ enum Network {
     case .image, .thumbnail: accepted = type.hasPrefix("image/")
     case .search: accepted = type == "application/json"
     }
-    guard accepted else { throw URLError(.cannotDecodeContentData) }
+    guard accepted else {
+      if kind == .document {
+        let format =
+          type == "application/pdf"
+          ? "pdf"
+          : type.hasPrefix("audio/") ? "audio" : type.hasPrefix("video/") ? "video" : "other"
+        throw UnsupportedDocument(url: final, format: format)
+      }
+      throw URLError(.cannotDecodeContentData)
+    }
     let max = origin == nil ? 8 << 20 : 2 << 20
     guard response.expectedContentLength <= max else { throw URLError(.dataLengthExceedsMaximum) }
     var data = Data()

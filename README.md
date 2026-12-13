@@ -2,6 +2,14 @@
 
 Webly is an embeddable Rust browser with its own HTML parser, CSS cascade, layout, renderer, DOM and JavaScript engine. **The macOS app is a developer preview for reading trusted HTTPS pages.** Avoid credentials and sensitive content. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY.md).
 
+[SmileyTech](https://smileytech.mk/) · [YouTube](https://www.youtube.com/@SmileyTech_MK) · [Instagram](https://www.instagram.com/smileytech.mk) · [Facebook](https://www.facebook.com/SmileyTechMK/) · [Medium](https://medium.com/@smileytech.mk) · [LinkedIn](https://www.linkedin.com/in/ngorgiev/) · [Buy Me a Coffee](https://buymeacoffee.com/smileytech.mk)
+
+## Webly on macOS
+
+![Webly on macOS in dark appearance, showing the address bar, side rail, search field and six Explore topics](docs/screenshots/macos.png)
+
+*The native Mac preview running on Apple Silicon.*
+
 ## Try the macOS app
 
 On a Mac with Apple command line tools and stable Rust installed, run
@@ -12,7 +20,7 @@ open dist/Webly.app
 ```
 
 1. Choose **Explore → Space** or type a topic into the large search field. Choose **Pictures** to search Wikimedia Commons or **Web** to use web search.
-2. Press **⌘L**, enter `example.org` and press Return. Check the title and try the Back button.
+2. Press **⌘L**, search for `solar system` and open a DuckDuckGo result. Drag over text, press **⌘C** and use Back to return to the results.
 3. Press **⌘D** to pin the page. Open a new tab with **⌘T** and choose **Pinned**. Use the side rail to open the complete list or view this session’s history.
 4. For an offline test, choose **Go → Engine Demo** and click **Change color**. Webly runs the bundled JavaScript and repaints the card.
 
@@ -30,18 +38,19 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Windows and Linux | No | No native desktop application or installer for either platform yet. |
 | Windows and tabs | Yes | ⌘N opens a window, ⌘T opens a tab, ⌘W closes it. Each tab has its own renderer process. |
 | Address bar and search | Yes | ⌘L focuses the address. Bare domains use HTTPS. Plain search terms go to DuckDuckGo with strict Safe Search requested. |
+| DuckDuckGo results | Partial | Edit the query above the results and press Return. Webly opens supported HTTPS result links directly. The HTML results page has no pagination or region controls here. Verification challenges can interrupt search. |
 | Back, forward, reload and home | Yes | `⌘[` and `⌘]` move through the current tab. ⌘R reloads. The home button opens `webly://home/`. |
 | Start page | Yes | The native search field, four suggested searches and six Explore topics adapt to window width. Recent, Most visited and Pinned show up to eight unique entries each. |
-| Side rail | Yes | Home, Web, Wikipedia, Pictures, Pinned, History and a Finder shortcut to Downloads. Web focuses the address field. |
-| Wikipedia | Partial | Up to ten English Wikipedia results per search. Open an article in the normal renderer. No dedicated article reader or offline index. |
+| Side rail | Yes | Home, Web, Wikipedia, Pictures, Pinned, History and a Finder shortcut to Downloads. Web opens the DuckDuckGo search field. |
+| Wikipedia | Partial | Up to ten English Wikipedia results per search. The renderer starts at the article heading when available. Scroll up to see the contents list. No dedicated article reader or offline index. |
 | Pictures | Partial | Up to nine Wikimedia Commons file results. Select a loaded preview to open its source or save the preview as PNG. Some formats have no preview. Check the source for author and reuse terms. |
 | Ask AI | No | No model or AI service is connected. |
-| History and session restore | Partial | Each tab has up to 256 back and forward entries. The session list keeps up to 256 visits across tabs. Clear list resets Recent and Most visited. Back and forward entries remain until the tab closes. No session restore. |
+| History and session restore | Partial | Each tab has up to 256 back and forward entries. Webly restores the previous vertical offset where possible. The session list keeps up to 256 visits across tabs. Clear list resets Recent and Most visited. Back and forward entries remain until the tab closes. No session restore. |
 | Pins and bookmarks | Partial | ⌘D toggles the current address. The list button and Pinned view show locally saved URLs, including pinned searches. No folders, import, export or sync. |
-| Links and anchors | Partial | Click links to navigate. Same-document fragments can target element IDs. No separate handling for pop-ups or links requesting a new tab. |
+| Links and anchors | Partial | Click to follow a link. ⌘-click a text link for a new tab or right-click to copy its address. Section links support percent-encoded element IDs. No automatic pop-ups. |
 | Scrolling and resize | Partial | Wheel, trackpad, arrow keys, Page Up, Page Down and Space scroll vertically. Resizing reflows the page. No nested scroll routing or horizontal panning. |
 | Find in page | Partial | ⌘F searches, ⌘G advances. Up to 999 case-insensitive matches. Text split across drawing runs can be missed. |
-| Text selection, copy and paste | Partial | Native address and search field editing works. The rendered page has no general text selection or copy action. |
+| Text selection, copy and paste | Partial | Drag in rendered page text, double-click a word, triple-click a line or press ⌘A. Copy with ⌘C or the context menu. Plain text up to 8 MiB. Fixed or transformed text, bidirectional layouts and complex glyphs have selection limits. Paste works in native fields. |
 | Form controls | Partial | Checkboxes and radio buttons can toggle. The engine can construct GET and POST submissions. Page text input, uploads and submission are unavailable in this app. |
 | Reader mode | No | The shared reader layout is available to embedders. The Mac app has no reader switch. |
 | Page zoom, print and PDF | No | No zoom commands, print dialog or PDF viewer. |
@@ -63,18 +72,18 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Layers and effects | Partial | Software rasterization supports clipping, rounded corners, gradients, shadows and selected filters and transforms. No GPU compositor. |
 | Animation and transitions | No | The engine has keyframe and transition logic. The Mac host does not drive a continuous animation timeline. |
 | Fonts | Partial | The software port uses installed TrueType fonts. Set `WEBLY_FONT` to override discovery. No downloaded web fonts in the app. The separate font crate handles WOFF and WOFF2. |
-| Pictures | Partial | Same-origin `img src` images use ImageIO. Format support depends on the OS. One thumbnail frame is decoded. No animated playback or full responsive picture selection. |
+| Pictures | Partial | Allowed `img src` images use ImageIO. Format support depends on the OS. One thumbnail frame is decoded. No animated playback or full responsive picture selection. |
 | Background images and SVG | Partial | The engine can describe backgrounds and SVG content. The preview does not fetch CSS-only image URLs or provide a complete SVG renderer. |
-| Frames and embeds | No | The core models frame documents. The preview does not load embedded browsing contexts, maps or third-party players. |
-| Canvas 2D, WebGL and WebGPU | No | The script layer has a no-op 2D compatibility context. Drawing commands produce no canvas pixels. |
-| Audio, video and streaming | No | No in-page playback, capture, conferencing or protected media. Some elements show placeholders. |
+| Frames and embeds | No | Static embedded content shows a placeholder where space permits. Webly does not load embedded maps or third-party players. |
+| Canvas 2D, WebGL and WebGPU | No | The script layer has a no-op 2D compatibility context. A visible canvas shows a Coming soon card where space permits. Background and tiny elements can be silent. |
+| Audio, video and streaming | No | No in-page playback, capture, conferencing or protected media. Visible players can show a Coming soon card and fallback links. |
 
 ### JavaScript and web APIs
 
 | Feature | macOS preview | Behavior and limits |
 | --- | --- | --- |
 | Bundled JavaScript | Yes | Go → Engine Demo uses the Rust bytecode VM, DOM mutation, event listeners and click dispatch. |
-| Remote JavaScript | Off | Inline and external code from downloaded pages is never passed to the script loader. Client-rendered sites may appear blank. |
+| Remote JavaScript | Off | Inline and external code from downloaded pages is never passed to the script loader. Webly shows usable static alternatives and a Coming soon message for script-only pages it recognizes. Interactive content can still be missing. |
 | Language features | Partial | The VM implements classes, promises, async functions, generators, collections, typed arrays, BigInt and regular expressions. The test suite covers a subset of JavaScript. |
 | DOM events, styles and observers | Partial | The core exposes DOM bindings, events and selected observers. Only trusted bundled content runs scripts in this preview. |
 | Timers and animation frames | Partial | API bindings exist. The app does not continuously tick a script event loop. |
@@ -92,9 +101,9 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Feature | macOS preview | Behavior and limits |
 | --- | --- | --- |
 | HTTPS and redirects | Yes | URLSession handles TLS. Top-level HTTPS redirects are allowed. URLs containing user credentials are rejected. |
-| HTTP, local files and other schemes | No | The app accepts HTTPS and internal Webly addresses for Home, About, Wikipedia, Pictures, Pinned and History. No local file browsing. |
-| Document types | Partial | Requires a successful 2xx HTML or XHTML response. XHTML goes through the HTML parser. Other types and HTTP error bodies are not displayed. |
-| Third-party resources | Off | Page stylesheets and images must share the document’s HTTPS host and effective port, including after redirects. The native search tools have separate requests described below. |
+| HTTP, local files and other schemes | No | The app accepts HTTPS and internal Webly addresses for Home, About, Web, Wikipedia, Pictures, Pinned and History. No local file browsing. |
+| Document types | Partial | Requires a successful 2xx HTML or XHTML response. XHTML goes through the HTML parser. Unsupported file types including PDF, audio and video show a Coming soon page. HTTP error bodies are not displayed. |
+| Third-party resources | Restricted | Stylesheets and images use the document’s HTTPS host and effective port, including after redirects. Wikipedia pages may also load up to eight Commons thumbnails from thumb.wikimedia.org or upload.wikimedia.org. The native search tools make separate requests. |
 | Cookies, authentication and password manager | Off | Ephemeral requests use no cookie jar or credential store. Sign-in flows and saved passwords are unavailable. |
 | Search privacy | Partial | Sending a query contacts the selected provider. Wikipedia and Pictures use the English Wikipedia and Wikimedia Commons APIs. Pictures requests previews from thumb.wikimedia.org or upload.wikimedia.org. Typing alone sends no suggestions. |
 | Tracking prevention | Partial | A list filters selected resource URLs. No comprehensive content blocker or private browsing mode. Searches leave the device and bookmarks persist. |
@@ -118,7 +127,7 @@ cargo build --locked --release -p webly-worker
 python3 tools/test_worker.py
 ```
 
-The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses temporary in-memory pins. Append `--network-test` to visit example.org, search Wikipedia for Space and search Commons for volcanoes. It checks the preview sheet and PNG encoding without saving files.
+The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
 
 ```sh
 dist/Webly.app/Contents/MacOS/Webly --smoke-test
