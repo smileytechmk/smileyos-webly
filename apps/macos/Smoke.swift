@@ -32,6 +32,15 @@ extension App {
       }
       check(false, reason)
     }
+    let svgPrefix = "data:image/svg+xml;utf8,<svg viewbox='0 0 20 20' style='color:%23087ea4;'>"
+    let icon = svgPrefix + "<circle cx='10' cy='10' r='8' fill='currentColor'/></svg>"
+    let sample = inlineArtwork(icon, width: 20, height: 20).flatMap(Network.rgba)
+    check(sample?.2.contains(255) == true, "passive inline vector image painted")
+    for shape in ["<image href='file:///no'/>", "<use/>", "<script/>", "<!DOCTYPE svg>",
+                  "<path fill='url(other)'/>", "<foreignObject/>"] {
+      check(inlineArtwork(svgPrefix + shape + "</svg>", width: 20, height: 20) == nil,
+        "reject active or external vector content")
+    }
     NSApp.activate(ignoringOtherApps: true)
     tab.window.makeKeyAndOrderFront(nil)
     await eventually("Activate test window") { tab.window.isKeyWindow }

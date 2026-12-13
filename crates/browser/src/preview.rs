@@ -10,6 +10,57 @@ use smiley_web::{
 /// Do not run scripts, request iframe pages or expose invisible tracking elements.
 pub(crate) fn prepare(doc: &mut Document) {
     prepare_cards(doc, None);
+    // Script-driven universal headers otherwise show every collapsed dropdown
+    // inline. Keep the primary navigation usable without loading the widget.
+    if doc
+        .descendants(doc.root)
+        .any(|n| doc.is_tag(n, "uhf-header"))
+    {
+        // Prefer the linked brand's own accessible label when its image lives
+        // on a third-party host. Preserve the original link and destination.
+        let brands: Vec<_> = doc
+            .descendants(doc.root)
+            .filter(|&n| {
+                doc.is_tag(n, "a")
+                    && doc.is_tag(doc.parent_element(n), "uhf-brand")
+                    && doc.text_content(n).trim().is_empty()
+            })
+            .collect();
+        for n in brands {
+            if let Some(label) = doc.attr(n, "aria-label").map(String::from) {
+                doc.set_text_content(n, &label);
+            }
+        }
+        // A live price supplied by a remote script would otherwise appear
+        // as a dollar sign followed by a permanent loading indicator.
+        let prices: Vec<_> = doc
+            .descendants(doc.root)
+            .filter(|&n| {
+                doc.is_tag(doc.parent_element(n), "dynamic-price")
+                    && doc.attr(n, "class") == Some("ellipsis-loading")
+            })
+            .collect();
+        for n in prices {
+            doc.set_text_content(n, "Live pricing · Coming soon");
+        }
+        let style = doc.create_element("style");
+        doc.set_text_content(style, "
+            uhf-header, uhf-contextual-nav { display:block; background:#fff; color:#262626 }
+            uhf-header { padding:12px 18px; border-bottom:1px solid #ddd }
+            uhf-header uhf-actions, uhf-header uhf-promo-banner { display:none }
+            uhf-header a { display:inline-block; padding:5px 8px; color:#175897; font:14px/1.4 Arial; text-decoration:none }
+            uhf-header .uhf-skip-link { font-size:12px }
+            uhf-header uhf-brand a { color:#30343b; font-size:18px; font-weight:bold }
+            uhf-header uhf-brand { display:inline-block }
+            store-announcement[countdown=active],
+            store-card-promo [slot=card-promo__read-more-label],
+            store-card-promo [slot=card-promo__read-less-label] { display:none }
+            store-card-promo { display:block; padding:16px 0; line-height:1.5 }
+            dynamic-price { display:block; margin:8px 0; color:#53616f; font-size:14px }
+            main.microsoft-template-layout-container { display:block; padding:18px 26px }
+        ");
+        doc.append_child(doc.root, style);
+    }
 }
 
 /// A host with live frame support supplies its localized labels and retains

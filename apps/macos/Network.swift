@@ -96,6 +96,10 @@ enum Network {
   }
   static func image(_ data: Data) async -> (Int, Int, Data)? {
     guard let im = await preview(data) else { return nil }
+    return rgba(im)
+  }
+  static func rgba(_ im: CGImage) -> (Int, Int, Data)? {
+    guard im.width <= 1024, im.height <= 1024 else { return nil }
     let w = im.width
     let h = im.height
     var bytes = Data(count: w * h * 4)

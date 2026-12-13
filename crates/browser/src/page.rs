@@ -135,16 +135,22 @@ impl Page {
                 continue;
             };
             let img = e.name == "img";
-            let attr = if img {
-                "src"
+            // Fetch exactly the candidate that layout will paint, including picture,
+            // srcset and lazy image fallbacks. A different URL misses the image cache.
+            let path = if img {
+                layout::build::image_src(&self.doc, n, &self.env)
             } else if stylesheet(e) {
-                "href"
+                e.attr("href").map(String::from)
             } else {
-                continue;
+                None
             };
-            if let Some(path) = e.attr(attr) {
-                let u = url::resolve(&self.base, path);
-                if !interaction::is_tracker(&u) && !list.iter().any(|(v, _)| v == &u) {
+            if let Some(path) = path.filter(|p| !p.is_empty() && p.len() <= 8192) {
+                let u = url::resolve(&self.base, &path);
+                if u.len() <= 8192
+                    && url::split(&u).scheme.eq_ignore_ascii_case("https")
+                    && !interaction::is_tracker(&u)
+                    && !list.iter().any(|(v, _)| v == &u)
+                {
                     list.push((u, img))
                 }
             }
@@ -154,6 +160,40 @@ impl Page {
         }
         list.sort_by_key(|(_, img)| *img);
         list
+    }
+    /// Small inline vector images in the initial viewport. These are paint cache
+    /// keys, never URLs for the network loader. The host must validate the markup.
+    pub fn inline_icons(&self) -> Vec<(&str, i32, i32)> {
+        use layout::paint::Item;
+        let list = &self.frame.layout.list;
+        let mut icons = Vec::new();
+        for (items, top) in [(&list.items, self.scroll), (&list.fixed, 0)] {
+            for item in items {
+                let Item::Image {
+                    x, y, w, h, url, ..
+                } = item
+                else {
+                    continue;
+                };
+                if !(1..=512).contains(w)
+                    || !(1..=512).contains(h)
+                    || *y >= top.saturating_add(self.env.height as i32)
+                    || y.saturating_add(*h) <= top
+                    || *x >= self.env.width as i32
+                    || x.saturating_add(*w) <= 0
+                    || url.len() > 12288
+                    || !url.starts_with("data:image/svg+xml;utf8,<svg")
+                    || icons.iter().any(|(key, _, _)| *key == url.as_str())
+                {
+                    continue;
+                }
+                icons.push((url.as_str(), *w, *h));
+                if icons.len() == 12 {
+                    return icons;
+                }
+            }
+        }
+        icons
     }
     pub fn add_css(&mut self, url: String, css: String) {
         self.sheets.insert(url, css);
@@ -404,7 +444,9 @@ impl render::Images for Images {
         fit: render::ImgFit,
     ) -> bool {
         let Some((iw, ih, data)) = self.data.get(&url::resolve(&self.base, u)) else {
-            return false;
+            // A blocked or missing icon should leave its background visible.
+            // Keep the normal placeholder for larger illustrations.
+            return (1..=48).contains(&w) && (1..=48).contains(&h);
         };
         if w <= 0 || h <= 0 {
             return false;

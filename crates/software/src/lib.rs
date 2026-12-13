@@ -51,6 +51,24 @@ fn font(w: Weight) -> &'static Font {
         Weight::Bold => b.as_ref().unwrap_or(r),
     }
 }
+// Keep fallback choice identical for measurement, line fitting and paint.
+// Only open the system symbol font when the current face lacks a glyph.
+fn glyph(primary: &Font, c: char) -> &Font {
+    #[cfg(target_os = "macos")]
+    if !c.is_ascii() && !primary.has_glyph(c) {
+        static SYMBOLS: OnceLock<Option<Font>> = OnceLock::new();
+        let symbols = SYMBOLS.get_or_init(|| {
+            let data = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf").ok()?;
+            Font::from_bytes(data, Default::default()).ok()
+        });
+        if let Some(font) = symbols.as_ref().filter(|f| f.has_glyph(c)) {
+            return font;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = c;
+    primary
+}
 fn text(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap_or("")
 }
@@ -58,7 +76,7 @@ fn size(px4: usize) -> f32 {
     (px4 as f32 * 0.25).clamp(1., 512.)
 }
 fn advance(f: &Font, c: char, px: f32) -> i64 {
-    (f.metrics(c, px).advance_width * 256.).round() as i64
+    (glyph(f, c).metrics(c, px).advance_width * 256.).round() as i64
 }
 fn measure(t: &[u8], px4: usize, _face: u32, w: Weight) -> i64 {
     let f = font(w);
@@ -100,7 +118,7 @@ fn draw(
 ) -> i64 {
     let f = font(w);
     for ch in text(t).chars() {
-        let (m, a) = f.rasterize(ch, size(px4));
+        let (m, a) = glyph(f, ch).rasterize(ch, size(px4));
         let x = ((pen + 128) >> 8) + m.xmin as i64;
         let y = baseline as i64 - m.height as i64 - m.ymin as i64;
         for (i, v) in a.into_iter().enumerate() {
@@ -121,7 +139,7 @@ fn draw(
     pen
 }
 static SOFTWARE: Paint = Paint {
-    has_glyph: |x| char::from_u32(x).is_some_and(|c| font(Weight::Regular).has_glyph(c)),
+    has_glyph: |x| char::from_u32(x).is_some_and(|c| glyph(font(Weight::Regular), c).has_glyph(c)),
     measure_text_prop_w: |t, p, w| ((measure(t, p * 4, 0, w) + 255) >> 8) as usize,
     measure_text_prop_w256: |t, p, w| measure(t, p * 4, 0, w),
     measure_face_w256: measure,

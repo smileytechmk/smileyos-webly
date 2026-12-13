@@ -468,40 +468,66 @@ let home = "webly://home/"
         guard let u = URL(string: final), secure(u), let resources = info["resources"] as? [Fields]
         else { return }
         var used = 0
-        var count = 0
+        // Finish the cascade before resolving inline icon colours and dimensions.
+        // The renderer sends cache keys here. They never reach the URL loader.
+        for resource in resources where resource["image"] as? Bool == false {
+          try Task.checkCancellation()
+          guard let path = resource["url"] as? String, let sub = URL(string: path),
+            sameOrigin(sub, u),
+            let (_, bytes) = try? await Network.get(sub, origin: u, kind: .stylesheet),
+            used + bytes.count <= 4 << 20
+          else { continue }
+          used += bytes.count
+          _ = try await send("css", ["url": path], bytes, gen)
+        }
+        let styled = try await send("draw", ["icons": true], Data(), gen)
+        var pending = 0
+        if let icons = styled["icons"] as? [[Any]] {
+          for icon in icons.prefix(12) {
+            try Task.checkCancellation()
+            guard icon.count == 3, let key = icon[0] as? String,
+              let width = icon[1] as? Int, let height = icon[2] as? Int,
+              let image = inlineArtwork(key, width: width, height: height),
+              let (w, h, rgba) = Network.rgba(image), used + rgba.count <= 24 << 20
+            else { continue }
+            used += rgba.count
+            _ = try await send("image", ["url": key, "w": w, "h": h], rgba, gen)
+            pending += 1
+          }
+        }
+        if pending > 0 {
+          _ = try await send("draw", [:], Data(), gen)
+          pending = 0
+        }
         var thumbnails = 0
-        for resource in resources {
+        var first = true
+        for resource in resources where resource["image"] as? Bool == true {
           try Task.checkCancellation()
           guard let path = resource["url"] as? String, let sub = URL(string: path) else { continue }
-          let img = resource["image"] as? Bool ?? false
           let bytes: Data
           if sameOrigin(sub, u) {
-            guard
-              let response = try? await Network.get(
-                sub, origin: u, kind: img ? .image : .stylesheet)
+            guard let response = try? await Network.get(sub, origin: u, kind: .image)
             else { continue }
             bytes = response.1
-          } else if img && thumbnails < 8 && Learning.wikipediaThumbnail(sub, from: u) {
+          } else if thumbnails < 8 && Learning.wikipediaThumbnail(sub, from: u) {
             thumbnails += 1
             guard let preview = try? await Learning.thumbnail(sub) else { continue }
             bytes = preview
           } else {
             continue
           }
-          if img {
-            guard let (w, h, rgba) = await Network.image(bytes) else { continue }
-            used += rgba.count
-            if used > 24 << 20 { break }
-            _ = try await send("image", ["url": path, "w": w, "h": h], rgba, gen)
-          } else {
-            used += bytes.count
-            if used > 4 << 20 { break }
-            _ = try await send("css", ["url": path], bytes, gen)
+          guard let (w, h, rgba) = await Network.image(bytes) else { continue }
+          if used + rgba.count > 24 << 20 { break }
+          used += rgba.count
+          _ = try await send("image", ["url": path, "w": w, "h": h], rgba, gen)
+          pending += 1
+          if first || pending == 4 {
+            _ = try await send("draw", [:], Data(), gen)
+            pending = 0
+            first = false
           }
-          count += 1
-          if count == 1 || count % 4 == 0 { _ = try await send("draw", [:], Data(), gen) }
         }
-        if count > 1 && count % 4 != 0 { _ = try await send("draw", [:], Data(), gen) }
+        if pending > 0 { _ = try await send("draw", [:], Data(), gen) }
       } catch { if gen == serial { failure(error) } }
     }
   }

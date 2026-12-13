@@ -31,6 +31,29 @@ try:
     assert cmd('scroll',by=150)[0]['scroll']==150
     assert cmd('relative',by=-1)[0]['next']==home
     assert cmd('load',url=home,by=-1)[0]['forward']
+    # Resource collection must use the same URL as responsive layout.
+    adaptive = b"""<picture><source media="(max-width:800px)" srcset="near.jpg, retina.jpg 2x">
+        <img src="far.jpg" width="80" height="70"></picture>
+        <img data-src="lazy.png"><img src="near.jpg">
+        <img srcset="small.jpg 1x, large.jpg 2x" src="fallback.jpg">"""
+    info,before=cmd('load',adaptive,url='https://example.org/')
+    assert [x['url'].split('/')[-1] for x in info['resources']]==['near.jpg','lazy.png','small.jpg']
+    cmd('image',bytes([255,0,0,255])*720*540,url='https://example.org/near.jpg')
+    after=cmd('draw')[1]
+    assert before!=after and after.count(bytes([0,0,255]))>3000
+    widget=b"""<uhf-header><uhf-brand><a href="/" aria-label="Company"><img alt="Company"></a></uhf-brand><uhf-contextual-nav><a href="/main">Main</a></uhf-contextual-nav>
+        <uhf-actions><a href="/extra">Dropdown</a></uhf-actions></uhf-header>
+        <main><a href="/article">Article</a>
+        <dynamic-price><span class="ellipsis-loading">$ ...</span></dynamic-price></main>"""
+    info,_=cmd('load',widget,url='https://example.org/')
+    assert {r[4] for r in info['hits'] if r[4]}=={'https://example.org/','https://example.org/main','https://example.org/article'}
+    assert cmd("find",url="Live pricing",index=0)[0]["count"]==1
+    vector=b'<svg width="50" height="48" viewBox="0 0 50 48"><circle cx="10" cy="10" r="8"/></svg>'
+    info,_=cmd('load',vector*15,url='https://example.org/')
+    assert info['resources']==[]
+    info,_=cmd('draw',icons=True)
+    assert len(info['icons'])==1 and info['icons'][0][0].startswith('data:image/svg+xml;utf8,<svg')
+    print("Responsive image lookup and paint, static navigation and inline icon discovery passed")
     results = b'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F%3Fa%3D1%26b%3D2">Read</a></div>'
     data,_ = cmd('load',results,url='https://html.duckduckgo.com/html/?kp=1&q=read')
     x,y,w,h,link = data['hits'][0]

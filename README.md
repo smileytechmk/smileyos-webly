@@ -72,8 +72,8 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Layers and effects | Partial | Software rasterization supports clipping, rounded corners, gradients, shadows and selected filters and transforms. No GPU compositor. |
 | Animation and transitions | No | The engine has keyframe and transition logic. The Mac host does not drive a continuous animation timeline. |
 | Fonts | Partial | The software port uses installed TrueType fonts. Set `WEBLY_FONT` to override discovery. No downloaded web fonts in the app. The separate font crate handles WOFF and WOFF2. |
-| Pictures | Partial | Allowed `img src` images use ImageIO. Format support depends on the OS. One thumbnail frame is decoded. No animated playback or full responsive picture selection. |
-| Background images and SVG | Partial | The engine can describe backgrounds and SVG content. The preview does not fetch CSS-only image URLs or provide a complete SVG renderer. |
+| Pictures | Partial | ImageIO decodes one frame. On load, the host requests the same picture, srcset or lazy image candidate chosen by layout at 1× density. Resize can require a reload. Animated playback is unavailable. |
+| Background images and SVG | Partial | AppKit draws up to 12 small static inline SVGs in the initial viewport after styling. Only basic shapes and paths are supported. External references, scripts, complex SVGs and CSS-only image downloads are unsupported. |
 | Frames and embeds | No | Static embedded content shows a placeholder where space permits. Webly does not load embedded maps or third-party players. |
 | Canvas 2D, WebGL and WebGPU | No | The script layer has a no-op 2D compatibility context. A visible canvas shows a Coming soon card where space permits. Background and tiny elements can be silent. |
 | Audio, video and streaming | No | No in-page playback, capture, conferencing or protected media. Visible players can show a Coming soon card and fallback links. |
@@ -109,7 +109,7 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Tracking prevention | Partial | A list filters selected resource URLs. No comprehensive content blocker or private browsing mode. Searches leave the device and bookmarks persist. |
 | Offline use and caching | Partial | Built-in pages and the standalone example work offline. No URL cache, offline site archive or synchronization. |
 | Resource limits | Enforced | Up to 8 MiB per document, 32 distinct resource candidates and 2 MiB per resource response. Pictures decode to at most 1,024 pixels on the longest side. |
-| Page resource budget | Enforced | CSS loads first. The host stops adding CSS above 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
+| Page resource budget | Enforced | CSS loads first. The host skips CSS that would exceed 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
 | Viewport and pixel density | Partial | Width and height each cap at 4,096 pixels. Drawing uses one raster pixel per view point, so Retina text can look soft. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
 | Isolation and distribution | Preview only | Separate processes limit the impact of a crash. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |

@@ -179,6 +179,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             reply["back"] = json!(history.relative(-1).is_some());
             reply["forward"] = json!(history.relative(1).is_some());
             reply["scroll"] = json!(page.scroll);
+            if op == "draw" && q["icons"] == true {
+                reply["icons"] = json!(page.inline_icons());
+            }
             payload = page.paint();
         }
         if paint || selection_changed {
