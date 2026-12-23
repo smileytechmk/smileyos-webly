@@ -79,6 +79,15 @@ enum Learning {
     struct ErrorMessage: Decodable { let code: String }
   }
 
+  private struct Busy: LocalizedError {
+    var errorDescription: String? { "Wikimedia’s search is busy. Try again in a minute." }
+  }
+  private static func ask(_ url: URL) async throws -> Response {
+    let (_, bytes) = try await Network.get(
+      url, origin: url, kind: .search, cache: .reloadIgnoringLocalCacheData)
+    return try JSONDecoder().decode(Response.self, from: bytes)
+  }
+
   static func search(_ term: String, pictures: Bool) async throws -> [Link] {
     let site = pictures ? "https://commons.wikimedia.org" : "https://en.wikipedia.org"
     var api = URLComponents(string: site + "/w/api.php")!
@@ -95,9 +104,15 @@ enum Learning {
     // MediaWiki parses '+' as a space, even for literal plus signs in a query.
     api.percentEncodedQuery = api.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     guard let url = api.url else { throw URLError(.badURL) }
-    let (_, bytes) = try await Network.get(url, origin: url, kind: .search)
-    let result = try JSONDecoder().decode(Response.self, from: bytes)
-    guard result.error == nil else { throw URLError(.badServerResponse) }
+    var result = try await ask(url)
+    // Wikimedia's search is often busy for a moment. Ask twice more before giving up.
+    for wait in [1, 3] as [UInt64] where result.error?.code.contains("too-busy") == true {
+      try await Task.sleep(nanoseconds: wait * 1_000_000_000)
+      result = try await ask(url)
+    }
+    if let error = result.error {
+      throw error.code.contains("too-busy") ? Busy() : URLError(.badServerResponse)
+    }
     return (result.query?.pages ?? []).sorted { $0.index < $1.index }.map { page in
       let name =
         pictures && page.title.hasPrefix("File:") ? String(page.title.dropFirst(5)) : page.title

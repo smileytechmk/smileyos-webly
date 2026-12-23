@@ -282,6 +282,8 @@ extension App {
         !tab.refine.isHidden && tab.window.title.contains("DuckDuckGo")
       }
       check(tab.refine.stringValue == "solar system", "query field")
+      // The site's style sheet comes from another host and moves the results.
+      await eventually("Result styles") { !tab.loading }
       guard
         let result = canvas.hits.first(where: {
           $0.link?.hasPrefix("https://en.wikipedia.org/wiki/") == true
