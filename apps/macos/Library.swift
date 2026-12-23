@@ -120,8 +120,10 @@ enum Learning {
       && isCommonsImage(url) && url.standardized.path.hasPrefix("/wikipedia/commons/thumb/")
   }
 
-  static func thumbnail(_ url: URL) async throws -> Data {
+  static func thumbnail(
+    _ url: URL, cache: URLRequest.CachePolicy = .useProtocolCachePolicy
+  ) async throws -> Data {
     guard isCommonsImage(url) else { throw URLError(.unsupportedURL) }
-    return try await Network.get(url, origin: url, kind: .thumbnail).1
+    return try await Network.get(url, origin: url, kind: .thumbnail, cache: cache).1
   }
 }

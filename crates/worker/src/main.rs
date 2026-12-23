@@ -22,7 +22,6 @@ fn send(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
 fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
     let mut history = History::default();
     let mut page = Page::new(HOME, "", 1, 1);
-    let mut dirty = false;
     let mut text = page.text_map();
     let mut viewport = (1, 1);
     let mut restore = None;
@@ -65,7 +64,6 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                     webly_browser::reading::adapt_html(&mut html, u, false, true);
                     Page::static_page(u, &html, w, h)
                 };
-                dirty = false;
                 let delta = q["by"].as_i64().map(|n| n as isize);
                 history.commit(u.into(), delta);
                 restore = delta.map(|_| history.scroll());
@@ -85,11 +83,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             }
             "css" => {
                 page.add_css(u.into(), String::from_utf8_lossy(&body).into_owned());
-                dirty = true;
             }
             "image" => {
                 page.add_rgba(u.into(), w, h, body);
-                dirty = true;
             }
             "draw" => paint = true,
             "select" => {
@@ -144,11 +140,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
         if paint {
-            if dirty {
-                page.refresh();
-                reflow = true;
-                dirty = false
-            }
+            reflow |= page.update();
             page.resize(w, h);
             if reflow || viewport != (w, h) {
                 let mut next = page.text_map();

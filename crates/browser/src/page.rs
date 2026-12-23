@@ -19,6 +19,13 @@ struct Frame {
     styles: Styles,
     layout: LayoutResult,
 }
+/// What host resources that arrived since the last layout can affect.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stale {
+    No,
+    Layout,
+    Styles,
+}
 pub struct Page {
     pub doc: Document,
     base: String,
@@ -27,6 +34,7 @@ pub struct Page {
     script: Option<Box<Script>>,
     sheets: BTreeMap<String, String>,
     images: Images,
+    stale: Stale,
     pub scroll: i32,
 }
 fn context(frame: &Frame, env: MediaEnv, scroll: i32) -> PageCtx<'_> {
@@ -79,7 +87,7 @@ impl Page {
             data: BTreeMap::new(),
         };
         let sheets = BTreeMap::new();
-        let frame = compute(&doc, base, env, &images, &sheets, None);
+        let frame = compute(&doc, base, env, &images, &sheets, None, None);
         Self {
             doc,
             base: base.into(),
@@ -88,6 +96,7 @@ impl Page {
             images,
             sheets,
             script: None,
+            stale: Stale::No,
             scroll: 0,
         }
     }
@@ -106,6 +115,7 @@ impl Page {
             &self.images,
             &self.sheets,
             Some(&mut script),
+            None,
         );
         let mut ld = Loader::collect(&self.doc, &self.base);
         for _ in 0..=ld.items.len() + 1 {
@@ -197,13 +207,37 @@ impl Page {
     }
     pub fn add_css(&mut self, url: String, css: String) {
         self.sheets.insert(url, css);
+        self.stale = Stale::Styles;
     }
     pub fn add_rgba(&mut self, url: String, w: usize, h: usize, bytes: Vec<u8>) {
         if w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h * 4 == bytes.len() {
             self.images.data.insert(url, (w, h, bytes));
+            self.stale = self.stale.max(Stale::Layout);
         }
     }
+    /// Lay out again for resources that arrived. Pictures cannot change the cascade,
+    /// so they keep the styles and every box whose content stays the same size.
+    /// Returns false when the page is already up to date.
+    pub fn update(&mut self) -> bool {
+        match self.stale {
+            Stale::No => return false,
+            Stale::Styles => self.refresh(),
+            Stale::Layout => {
+                self.frame.layout = arrange(
+                    &self.doc,
+                    &self.frame.styles,
+                    self.env,
+                    &self.images,
+                    Some(&self.frame.layout),
+                );
+                self.stale = Stale::No;
+                self.scroll_by(0);
+            }
+        }
+        true
+    }
     pub fn refresh(&mut self) {
+        self.stale = Stale::No;
         self.frame = compute(
             &self.doc,
             &self.base,
@@ -211,6 +245,7 @@ impl Page {
             &self.images,
             &self.sheets,
             self.script.as_deref_mut(),
+            Some(&self.frame.layout),
         );
         self.scroll_by(0);
     }
@@ -368,6 +403,19 @@ fn stylesheet(e: &smiley_web::dom::Element) -> bool {
         && e.attr("rel")
             .is_some_and(|r| r.eq_ignore_ascii_case("stylesheet"))
 }
+fn arrange(
+    doc: &Document,
+    styles: &Styles,
+    env: MediaEnv,
+    images: &Images,
+    prev: Option<&LayoutResult>,
+) -> LayoutResult {
+    let viewport = Viewport {
+        width: env.width,
+        height: env.height,
+    };
+    layout::layout_reusing(doc, styles, &render::FontMeasure, images, viewport, prev)
+}
 fn compute(
     doc: &Document,
     base: &str,
@@ -375,6 +423,7 @@ fn compute(
     images: &Images,
     sheets: &BTreeMap<String, String>,
     script: Option<&mut Script>,
+    prev: Option<&LayoutResult>,
 ) -> Frame {
     let mut idx = RuleIndex::default();
     idx.add_sheet(&css::parse_stylesheet(css::ua::UA_CSS), Origin::Ua, &env);
@@ -405,16 +454,7 @@ fn compute(
         base,
     }
     .compute(doc);
-    let layout = layout::layout(
-        doc,
-        &styles,
-        &render::FontMeasure,
-        images,
-        Viewport {
-            width: env.width,
-            height: env.height,
-        },
-    );
+    let layout = arrange(doc, &styles, env, images, prev);
     if let Some(s) = script {
         s.set_rules(Arc::new(idx), env)
     }
@@ -527,4 +567,38 @@ fn selection_overlay_and_reflow() {
     let mut after = other.text_map();
     after.restore_from(&map);
     assert_eq!(after.copy(4096).unwrap(), "Reading");
+}
+
+/// Reusing the last layout must give exactly the pixels and height of a layout from scratch.
+#[test]
+#[ignore = "uses the software host and local fonts"]
+fn incremental_updates_match_full_layout() {
+    webly_software::install_system().unwrap();
+    let html = "<link rel=stylesheet href=a.css><style>.f{float:right;margin:4px}</style><h1>Title</h1>\
+        <p><img class=f src=a.png>Text that wraps around a floating picture of unknown size, long enough for lines.</p>\
+        <table><tr><td><img src=b.png><td>cell</table><div style='display:flex'><img src=c.png><p>flex item</p></div>\
+        <p>before <img src=a.png width=20> after</p><ul><li>one<li><img src=b.png></ul><p>end</p>";
+    let base = "https://example.org/";
+    let pixels = |w: usize, h: usize, v: u8| [v, 40, 90, 255].repeat(w * h);
+    type Step = fn(&mut Page, &dyn Fn(usize, usize, u8) -> Vec<u8>);
+    let steps: [Step; 5] = [
+        |p, px| p.add_rgba("https://example.org/a.png".into(), 90, 60, px(90, 60, 200)),
+        |p, _| p.add_css("https://example.org/a.css".into(), "p{font-size:19px} li{padding:3px}".into()),
+        |p, px| p.add_rgba("https://example.org/b.png".into(), 140, 30, px(140, 30, 10)),
+        |p, px| p.add_rgba("https://example.org/c.png".into(), 33, 75, px(33, 75, 120)),
+        |p, px| p.add_rgba("https://example.org/a.png".into(), 50, 110, px(50, 110, 70)),
+    ];
+    let mut page = Page::new(base, html, 420, 700);
+    for n in 0..steps.len() {
+        steps[n](&mut page, &pixels);
+        assert!(page.update());
+        assert!(!page.update());
+        let mut whole = Page::new(base, html, 420, 700);
+        for step in &steps[..=n] {
+            step(&mut whole, &pixels);
+        }
+        whole.frame = compute(&whole.doc, base, whole.env, &whole.images, &whole.sheets, None, None);
+        assert_eq!(page.frame.layout.height, whole.frame.layout.height, "step {n}");
+        assert!(page.paint() == whole.paint(), "step {n}");
+    }
 }

@@ -392,6 +392,11 @@ let home = "webly://home/"
     status.stringValue = "Loading…"
     window.makeFirstResponder(nil)
     address.stringValue = current
+    // Reload asks the server again. Back and forward show the page as it was, if still in memory.
+    let cache: URLRequest.CachePolicy =
+      by == 0
+      ? .reloadIgnoringLocalCacheData
+      : by == nil ? .useProtocolCachePolicy : .returnCacheDataElseLoad
     pending = Task { @MainActor in
       defer { if gen == serial { loading = false } }
       do {
@@ -418,7 +423,7 @@ let home = "webly://home/"
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
           do {
-            let result = try await Network.get(u)
+            let result = try await Network.get(u, cache: cache)
             final = result.0.absoluteString
             data = result.1
           } catch let response as Network.UnsupportedDocument {
@@ -470,15 +475,22 @@ let home = "webly://home/"
         var used = 0
         // Finish the cascade before resolving inline icon colours and dimensions.
         // The renderer sends cache keys here. They never reach the URL loader.
-        for resource in resources where resource["image"] as? Bool == false {
-          try Task.checkCancellation()
-          guard let path = resource["url"] as? String, let sub = URL(string: path),
-            sameOrigin(sub, u),
-            let (_, bytes) = try? await Network.get(sub, origin: u, kind: .stylesheet),
-            used + bytes.count <= 4 << 20
-          else { continue }
-          used += bytes.count
-          _ = try await send("css", ["url": path], bytes, gen)
+        let addresses = { (image: Bool) in
+          resources.filter { $0["image"] as? Bool == image }.compactMap { $0["url"] as? String }
+        }
+        try await Network.parallel(
+          addresses(false),
+          { path -> Data? in
+            guard let sub = URL(string: path), sameOrigin(sub, u) else { return nil }
+            return try? await Network.get(sub, origin: u, kind: .stylesheet, cache: cache).1
+          }
+        ) { path, bytes in
+          // The renderer applies sheets in document order, whichever arrives first.
+          if let bytes, used + bytes.count <= 4 << 20 {
+            used += bytes.count
+            _ = try await self.send("css", ["url": path], bytes, gen)
+          }
+          return true
         }
         let styled = try await send("draw", ["icons": true], Data(), gen)
         var pending = 0
@@ -500,32 +512,36 @@ let home = "webly://home/"
           pending = 0
         }
         var thumbnails = 0
+        let pictures = addresses(true).compactMap { path -> (String, URL, Bool)? in
+          guard let sub = URL(string: path) else { return nil }
+          if sameOrigin(sub, u) { return (path, sub, false) }
+          guard thumbnails < 8, Learning.wikipediaThumbnail(sub, from: u) else { return nil }
+          thumbnails += 1
+          return (path, sub, true)
+        }
         var first = true
-        for resource in resources where resource["image"] as? Bool == true {
-          try Task.checkCancellation()
-          guard let path = resource["url"] as? String, let sub = URL(string: path) else { continue }
-          let bytes: Data
-          if sameOrigin(sub, u) {
-            guard let response = try? await Network.get(sub, origin: u, kind: .image)
-            else { continue }
-            bytes = response.1
-          } else if thumbnails < 8 && Learning.wikipediaThumbnail(sub, from: u) {
-            thumbnails += 1
-            guard let preview = try? await Learning.thumbnail(sub) else { continue }
-            bytes = preview
-          } else {
-            continue
+        try await Network.parallel(
+          pictures,
+          { _, sub, thumbnail -> (Int, Int, Data)? in
+            let bytes =
+              thumbnail
+              ? try? await Learning.thumbnail(sub, cache: cache)
+              : try? await Network.get(sub, origin: u, kind: .image, cache: cache).1
+            guard let bytes else { return nil }
+            return await Network.image(bytes)
           }
-          guard let (w, h, rgba) = await Network.image(bytes) else { continue }
-          if used + rgba.count > 24 << 20 { break }
+        ) { picture, decoded in
+          guard let (w, h, rgba) = decoded else { return true }
+          if used + rgba.count > 24 << 20 { return false }
           used += rgba.count
-          _ = try await send("image", ["url": path, "w": w, "h": h], rgba, gen)
+          _ = try await self.send("image", ["url": picture.0, "w": w, "h": h], rgba, gen)
           pending += 1
           if first || pending == 4 {
-            _ = try await send("draw", [:], Data(), gen)
+            _ = try await self.send("draw", [:], Data(), gen)
             pending = 0
             first = false
           }
+          return true
         }
         if pending > 0 { _ = try await send("draw", [:], Data(), gen) }
       } catch { if gen == serial { failure(error) } }
@@ -535,9 +551,15 @@ let home = "webly://home/"
 @MainActor final class App: NSObject, NSApplicationDelegate {
   var tabs: [Tab] = []
   // Exercise pinning without reading or editing the user's real list.
-  let testClipboard =
-    CommandLine.arguments.contains("--smoke-test") ? NSPasteboard.withUniqueName() : nil
-  var testPins: [String]? = CommandLine.arguments.contains("--smoke-test") ? [] : nil
+  static let testing: Bool = {
+    #if LOCAL_TEST
+      return true
+    #else
+      return CommandLine.arguments.contains("--smoke-test")
+    #endif
+  }()
+  let testClipboard = App.testing ? NSPasteboard.withUniqueName() : nil
+  var testPins: [String]? = App.testing ? [] : nil
   var visits = Visits()
   func updateLibraries() { for tab in tabs { tab.refreshLibrary() } }
   var commands: [NSMenuItem] = []
@@ -587,6 +609,14 @@ let home = "webly://home/"
     NSApp.windowsMenu = group("Window")
     NSApp.mainMenu = menu
     open()
+    #if LOCAL_TEST
+      if let i = CommandLine.arguments.firstIndex(of: "--local-test"),
+        let base = CommandLine.arguments.dropFirst(i + 1).first
+      {
+        Task { @MainActor in await localTest(base) }
+        return
+      }
+    #endif
     if CommandLine.arguments.contains("--smoke-test") {
       Task { @MainActor in
         await smokeTest()

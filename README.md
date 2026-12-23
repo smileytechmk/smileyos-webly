@@ -107,9 +107,9 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Cookies, authentication and password manager | Off | Ephemeral requests use no cookie jar or credential store. Sign-in flows and saved passwords are unavailable. |
 | Search privacy | Partial | Sending a query contacts the selected provider. Wikipedia and Pictures use the English Wikipedia and Wikimedia Commons APIs. Pictures requests previews from thumb.wikimedia.org or upload.wikimedia.org. Typing alone sends no suggestions. |
 | Tracking prevention | Partial | A list filters selected resource URLs. No comprehensive content blocker or private browsing mode. Searches leave the device and bookmarks persist. |
-| Offline use and caching | Partial | Built-in pages and the standalone example work offline. No URL cache, offline site archive or synchronization. |
+| Offline use and caching | Partial | Built-in pages and the standalone example work offline. A 64 MB memory cache, shared by open tabs and cleared on quit, follows the server’s caching rules. Back and forward reuse it, Reload does not. Nothing is cached on disk. No offline site archive or synchronization. |
 | Resource limits | Enforced | Up to 8 MiB per document, 32 distinct resource candidates and 2 MiB per resource response. Pictures decode to at most 1,024 pixels on the longest side. |
-| Page resource budget | Enforced | CSS loads first. The host skips CSS that would exceed 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
+| Page resource budget | Enforced | CSS loads first, then pictures, with up to six downloads at once. The host skips CSS that would exceed 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
 | Viewport and pixel density | Partial | Width and height each cap at 4,096 pixels. Drawing uses one raster pixel per view point, so Retina text can look soft. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
 | Isolation and distribution | Preview only | Separate processes limit the impact of a crash. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
@@ -129,6 +129,8 @@ python3 tools/fuzz_worker.py
 ```
 
 The fuzz check loads repeatable malformed documents and fails if the renderer crashes or hangs. [CI](.github/workflows/ci.yml) runs these checks and builds the Mac app. The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
+
+`python3 tools/test_app.py` builds a separate test app and drives it against an HTTPS server on your own Mac. It checks loading, caching and page behavior from download to painted pixels. Only that build in `target/local-test` accepts the test server’s certificate.
 
 ```sh
 dist/Webly.app/Contents/MacOS/Webly --smoke-test
