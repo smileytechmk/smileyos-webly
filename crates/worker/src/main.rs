@@ -83,7 +83,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 } else if let Some(kind) = q["unsupported"].as_str() {
                     webly_browser::preview::unsupported(u, kind, w, h)
                 } else {
-                    let mut html = String::from_utf8_lossy(&body).into_owned();
+                    let mut html = webly_browser::decode(&body);
                     webly_browser::reading::adapt_html(&mut html, u, false, true);
                     Page::static_page(u, &html, w, h)
                 };
@@ -107,7 +107,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 paint = true;
             }
             "css" => {
-                page.add_css(u.into(), String::from_utf8_lossy(&body).into_owned());
+                page.add_css(u.into(), webly_browser::decode(&body));
             }
             "image" => {
                 page.add_rgba(u.into(), w, h, body);

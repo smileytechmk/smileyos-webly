@@ -11,7 +11,8 @@ import os, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / 'target/local-test/Webly.app/Contents/MacOS/Webly'
 lock = threading.Lock()
-hits, active, peak = Counter(), 0, 0
+hits, active, peak, port = Counter(), 0, 0, 0
+headers = {}
 
 
 def png(w, h, rgb):
@@ -36,6 +37,15 @@ def respond(path):
         return *page('Plain', '<p>Plain page</p>'), 0, 'max-age=600'
     if path == '/long':
         return *page('Long', '<p>Top</p><div style="height:4000px"></div><p>End</p>'), 0, 'max-age=600'
+    if path == '/cdn':
+        # localhost and 127.0.0.1 are different hosts to the browser
+        cdn = f'https://127.0.0.1:{port}'
+        return *page('CDN', f'<div style="height:40px"></div><img src={cdn}/icdn.png width=40 height=40>'
+                     f'<img src={cdn}/beacon.png width=1 height=1><img src=https://www.google-analytics.com/a.png>'
+                     f'<img src={cdn}/away.png width=30 height=30>',
+                     f'<link rel=stylesheet href={cdn}/cdn.css>'), 0, 'no-store'
+    if path == '/cdn.css':
+        return 'text/css', b'body{margin:0;background:rgb(4,90,60)}', 0, 'no-store'
     if path == '/crash':
         return *page('Crash', '<p>x</p>'), 0, 'no-store'
     if path.startswith('/s') and path.endswith('.css'):
@@ -52,10 +62,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         global active, peak
         with lock:
+            headers[self.path] = (self.headers['Host'], dict(self.headers))
             hits[self.path] += 1
             active += 1
             peak = max(peak, active)
         try:
+            if self.path == '/away.png':
+                self.send_response(302)
+                self.send_header('Location', f'https://localhost:{port}/tracked.png')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             found = respond(self.path)
             kind, body, wait, cache = found or ('text/plain', b'', 0, 'no-store')
             time.sleep(wait)
@@ -81,6 +98,7 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    global port
     if '--no-build' not in sys.argv:
         subprocess.run(['bash', ROOT / 'apps/macos/build.sh'], check=True, env={**os.environ, 'WEBLY_LOCAL_TEST': '1'},
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -93,6 +111,7 @@ def main():
     server = Server(('127.0.0.1', 0), Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
     base = f'https://localhost:{server.server_port}'
     code = subprocess.run([APP, '--local-test', base], timeout=90).returncode
     assert code == 0, f'the app stopped with {code}'
@@ -101,6 +120,10 @@ def main():
     assert hits['/i0.png'] == hits['/s0.css'] == 2, hits
     assert hits['/i11.png'] == 3, hits
     assert hits['/crash'] == 3, hits  # two tries, then one for Reload
+    assert hits['/cdn.css'] == hits['/icdn.png'] == hits['/away.png'] == 1, hits
+    assert not hits['/beacon.png'] and not hits['/tracked.png'], hits
+    host, sent = headers['/icdn.png']
+    assert host.startswith('127.0.0.1') and not {'Cookie', 'Referer', 'Origin'} & set(sent), sent
     assert 3 <= peak <= 6, f'{peak} requests at once'
     print(f'Server saw up to {peak} requests at once and no repeats on Back')
 

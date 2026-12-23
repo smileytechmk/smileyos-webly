@@ -64,6 +64,11 @@ pub fn url_host(u: &str) -> &str {
     u.split(['/', '?', '#']).next().unwrap_or(u)
 }
 
+/// Text of a page or style sheet: its byte order mark or declared charset, else UTF-8, else windows-1252.
+pub fn decode(bytes: &[u8]) -> String {
+    smiley_web::encoding::decode(bytes, "")
+}
+
 pub mod address;
 pub mod find;
 pub mod interaction;

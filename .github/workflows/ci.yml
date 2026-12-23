@@ -59,6 +59,7 @@ jobs:
       - name: Build the app and renderer
         run: bash apps/macos/build.sh
       - run: python3 tools/test_worker.py
+      - run: python3 tools/test_pages.py
       - name: Fuzz the renderer with fixed seeds
         run: |
           pids=()

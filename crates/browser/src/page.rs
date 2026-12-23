@@ -144,6 +144,8 @@ impl Page {
     }
     pub fn resources(&self) -> Vec<(String, bool)> {
         let mut list = Vec::new();
+        let (mut sheets, mut pictures) = (0, 0);
+        let site = url::host(&self.base);
         for n in self.doc.descendants(self.doc.root) {
             let Some(e) = self.doc.element(n) else {
                 continue;
@@ -160,16 +162,27 @@ impl Page {
             };
             if let Some(path) = path.filter(|p| !p.is_empty() && p.len() <= 8192) {
                 let u = url::resolve(&self.base, &path);
+                // A picture nobody can see, from another site, is only there to count visits.
+                let beacon = img
+                    && !url::host(&u).eq_ignore_ascii_case(site)
+                    && ["width", "height"].iter().any(|side| {
+                        let size = e.attr(side).unwrap_or("").trim();
+                        matches!(size.strip_suffix("px").unwrap_or(size), "0" | "1" | "2")
+                    });
+                let (count, most) = if img {
+                    (&mut pictures, 64)
+                } else {
+                    (&mut sheets, 16)
+                };
                 if u.len() <= 8192
-                    && url::split(&u).scheme.eq_ignore_ascii_case("https")
-                    && !interaction::is_tracker(&u)
+                    && *count < most
+                    && !beacon
+                    && interaction::may_load(&self.base, &u)
                     && !list.iter().any(|(v, _)| v == &u)
                 {
+                    *count += 1;
                     list.push((u, img))
                 }
-            }
-            if list.len() >= 32 {
-                break;
             }
         }
         list.sort_by_key(|(_, img)| *img);

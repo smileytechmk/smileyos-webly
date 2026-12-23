@@ -508,8 +508,9 @@ let home = "webly://home/"
         try await Network.parallel(
           addresses(false),
           { path -> Data? in
-            guard let sub = URL(string: path), sameOrigin(sub, u) else { return nil }
-            return try? await Network.get(sub, origin: u, kind: .stylesheet, cache: cache).1
+            // The renderer listed what this page may load. Redirects have to stay on the same host.
+            guard let sub = URL(string: path), secure(sub) else { return nil }
+            return try? await Network.get(sub, origin: sub, kind: .stylesheet, cache: cache).1
           }
         ) { path, bytes in
           // The renderer applies sheets in document order, whichever arrives first.
@@ -538,13 +539,9 @@ let home = "webly://home/"
           _ = try await send("draw", [:], Data(), gen)
           pending = 0
         }
-        var thumbnails = 0
         let pictures = addresses(true).compactMap { path -> (String, URL, Bool)? in
-          guard let sub = URL(string: path) else { return nil }
-          if sameOrigin(sub, u) { return (path, sub, false) }
-          guard thumbnails < 8, Learning.wikipediaThumbnail(sub, from: u) else { return nil }
-          thumbnails += 1
-          return (path, sub, true)
+          guard let sub = URL(string: path), secure(sub) else { return nil }
+          return (path, sub, Learning.wikipediaThumbnail(sub, from: u))
         }
         var first = true
         try await Network.parallel(
@@ -553,13 +550,13 @@ let home = "webly://home/"
             let bytes =
               thumbnail
               ? try? await Learning.thumbnail(sub, cache: cache)
-              : try? await Network.get(sub, origin: u, kind: .image, cache: cache).1
+              : try? await Network.get(sub, origin: sub, kind: .image, cache: cache).1
             guard let bytes else { return nil }
             return await Network.image(bytes)
           }
         ) { picture, decoded in
           guard let (w, h, rgba) = decoded else { return true }
-          if used + rgba.count > 24 << 20 { return false }
+          if used + rgba.count > 64 << 20 { return false }
           used += rgba.count
           _ = try await self.send("image", ["url": picture.0, "w": w, "h": h], rgba, gen)
           pending += 1

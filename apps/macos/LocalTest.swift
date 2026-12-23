@@ -77,6 +77,13 @@
       await loaded("Long")
       print("Crash recovery with history, position and no reload loop passed")
 
+      // Styles and pictures from another host, with trackers and redirects that must not be followed.
+      await visit("/cdn", "CDN")
+      check(canvas.color(5, 5) == [4, 90, 60], "style sheet from another host")
+      check(canvas.color(20, 60) == [250, 10, 20], "picture from another host")
+      check(!tab.window.title.contains("�"), "charset")
+      print("Styles and pictures from another host passed")
+
       testClipboard?.releaseGlobally()
       print("LOCAL TEST PASSED")
       exit(0)

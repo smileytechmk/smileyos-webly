@@ -162,6 +162,18 @@ try:
     cmd('load',b'<body style="margin:0"><input type="checkbox">',url=address)
     assert not cmd('click',x=8,y=8)[0].get('unsupportedControl')
     print('Static form feedback passed')
+    # Styles and pictures may come from other hosts, trackers and the local network may not.
+    page = b"""<link rel=stylesheet href=https://cdn.example.net/a.css><img src=https://img.example.net/b.png>
+        <img src=https://www.google-analytics.com/c.png><img src=https://192.168.1.1/d.png>
+        <img src=https://count.example.net/e.png width=1 height=1><img src=/pixel.png width=1 height=1>"""
+    info,_=cmd('load',page,url=address)
+    assert [r['url'].split('/')[-1] for r in info['resources']]==['a.css','b.png','pixel.png'],info['resources']
+    info,_=cmd('load',b'<link rel=stylesheet href=z.css>'+b''.join(b'<img src=%d.png>'%i for i in range(90)),url=address)
+    assert len(info['resources'])==65 and not info['resources'][0]['image']
+    text='\u0417\u0434\u0440\u0430\u0432\u043e'
+    info,_=cmd('load','<meta charset=windows-1251><title>{}</title>'.format(text).encode('cp1251'),url=address)
+    assert info['title']==text,info['title']
+    print('Resource policy and page charset passed')
 finally:
     proc.stdin.close()
     proc.wait(timeout=5)
