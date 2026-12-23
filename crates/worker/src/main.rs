@@ -26,6 +26,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
     let mut viewport = (1, 1);
     let mut restore = None;
     let mut anchor: Option<String> = None;
+    let mut restored = false;
     loop {
         let q: Value = serde_json::from_slice(&receive(input, 65536)?)?;
         let op = q["op"].as_str().unwrap_or("");
@@ -51,8 +52,24 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             "relative" => {
                 reply["next"] = json!(history.relative(q["by"].as_i64().unwrap_or(0) as isize))
             }
+            // A new renderer takes over the history of one that stopped.
+            "restore" => {
+                let saved: Value = serde_json::from_slice(&body)?;
+                let entries = saved["entries"].as_array().into_iter().flatten();
+                let entries = entries
+                    .filter_map(|e| Some((e[0].as_str()?.into(), e[1].as_i64()? as i32)))
+                    .collect();
+                history = History::restored(entries, saved["cursor"].as_u64().unwrap_or(0) as usize);
+                if let Some(y) = q["scroll"].as_i64() {
+                    history.save_scroll(y as i32);
+                }
+                restored = true;
+            }
             "load" => {
-                history.save_scroll(page.scroll);
+                // The entry already has its position when no page has been shown yet.
+                if !std::mem::take(&mut restored) {
+                    history.save_scroll(page.scroll);
+                }
                 page = if let Some(html) = bundled(u) {
                     let mut p = Page::new(u, html, w, h);
                     p.run_trusted(|| 0.);
@@ -67,6 +84,8 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 let delta = q["by"].as_i64().map(|n| n as isize);
                 history.commit(u.into(), delta);
                 restore = delta.map(|_| history.scroll());
+                let (entries, cursor) = history.snapshot(512 << 10);
+                reply["history"] = json!({"entries": entries, "cursor": cursor});
                 anchor = u
                     .split_once('#')
                     .map(|(_, fragment)| fragment)

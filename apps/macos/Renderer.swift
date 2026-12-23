@@ -6,6 +6,11 @@ struct Reply {
   let payload: Data
 }
 
+/// The renderer process ended or stopped answering. The tab can start another one.
+struct RendererStopped: LocalizedError {
+  var errorDescription: String? { "The page renderer stopped." }
+}
+
 // Pipe operations are serialized on queue. Process termination can interrupt a blocked read.
 final class Renderer: @unchecked Sendable {
   private let queue = DispatchQueue(label: "Webly renderer")
@@ -43,22 +48,37 @@ final class Renderer: @unchecked Sendable {
       queue.async { [self] in
         do {
           let json = try JSONSerialization.data(withJSONObject: q)
-          guard process.isRunning, json.count <= 65536, body.count <= 8 << 20 else {
+          guard json.count <= 65536, body.count <= 8 << 20 else {
             throw CocoaError(.fileWriteUnknown)
           }
+          #if LOCAL_TEST
+            if q["op"] as? String == "load", q["unsupported"] == nil,
+              (q["url"] as? String)?.hasSuffix("/crash") == true
+            {
+              stop()
+            }
+          #endif
+          guard process.isRunning else { throw RendererStopped() }
           // A pathological layout must not permanently block this tab's queue.
           let timeout = DispatchWorkItem { [weak self] in self?.stop() }
           DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
           defer { timeout.cancel() }
-          for d in [json, body] {
-            var length = UInt32(d.count).littleEndian
-            try input.fileHandleForWriting.write(contentsOf: Data(bytes: &length, count: 4))
-            if !d.isEmpty { try input.fileHandleForWriting.write(contentsOf: d) }
+          do {
+            for d in [json, body] {
+              var length = UInt32(d.count).littleEndian
+              try input.fileHandleForWriting.write(contentsOf: Data(bytes: &length, count: 4))
+              if !d.isEmpty { try input.fileHandleForWriting.write(contentsOf: d) }
+            }
+            guard let info = try JSONSerialization.jsonObject(with: frame(2 << 20)) as? Fields
+            else {
+              throw CocoaError(.fileReadCorruptFile)
+            }
+            continuation.resume(returning: Reply(info: info, payload: try frame(64 << 20)))
+          } catch {
+            // The pipes are out of step after any failure here, even if the process survived.
+            stop()
+            throw RendererStopped()
           }
-          guard let info = try JSONSerialization.jsonObject(with: frame(2 << 20)) as? Fields else {
-            throw CocoaError(.fileReadCorruptFile)
-          }
-          continuation.resume(returning: Reply(info: info, payload: try frame(64 << 20)))
         } catch { continuation.resume(throwing: error) }
       }
     }

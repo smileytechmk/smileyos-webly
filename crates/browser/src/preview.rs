@@ -160,7 +160,15 @@ fn prepare_cards(doc: &mut Document, native_label: Option<&str>) {
 
 pub fn unsupported(base: &str, kind: &str, w: usize, h: usize) -> Page {
     // Only local strings go into this page, never response bytes, URLs or MIME parameters.
+    let mut label = "Unsupported feature · Coming soon";
     let (title, explanation) = match kind {
+        "crash" => {
+            label = "Page stopped";
+            (
+                "This page isn’t working",
+                "Webly’s renderer stopped twice on this page. Your other tabs and this tab’s history are safe. Go back, or reload to try again.",
+            )
+        }
         "pdf" => ("PDF documents", "Webly can’t display this PDF yet."),
         "audio" => ("Audio playback", "Webly can’t play this audio file yet."),
         "video" => ("Video playback", "Webly can’t play this video file yet."),
@@ -175,7 +183,7 @@ pub fn unsupported(base: &str, kind: &str, w: usize, h: usize) -> Page {
     body{{background:#f5f7fa;color:#253747;font:16px/1.5 Arial;margin:10vh auto;padding:0 24px;max-width:510px}}
     main{{background:white;padding:28px;border-radius:16px;border:1px solid #dae3ec}}
     b{{color:#11757a}} h1{{font-size:26px;margin:12px 0}} p{{margin:8px 0;color:#425769}}
-    </style><main><b>Unsupported feature · Coming soon</b><h1>{title}</h1><p>{explanation}</p></main>"#
+    </style><main><b>{label}</b><h1>{title}</h1><p>{explanation}</p></main>"#
     );
     Page::new(base, &markup, w, h)
 }

@@ -34,6 +34,10 @@ def respond(path):
         return *page('Loading', f'<div style="height:40px"></div><div>{images}</div>', head), 0, 'max-age=600'
     if path == '/plain':
         return *page('Plain', '<p>Plain page</p>'), 0, 'max-age=600'
+    if path == '/long':
+        return *page('Long', '<p>Top</p><div style="height:4000px"></div><p>End</p>'), 0, 'max-age=600'
+    if path == '/crash':
+        return *page('Crash', '<p>x</p>'), 0, 'no-store'
     if path.startswith('/s') and path.endswith('.css'):
         i = int(path[2:-4])
         # The first sheet is the slowest: arrival order must not decide the cascade.
@@ -96,6 +100,7 @@ def main():
     assert hits['/loading'] == 2, hits
     assert hits['/i0.png'] == hits['/s0.css'] == 2, hits
     assert hits['/i11.png'] == 3, hits
+    assert hits['/crash'] == 3, hits  # two tries, then one for Reload
     assert 3 <= peak <= 6, f'{peak} requests at once'
     print(f'Server saw up to {peak} requests at once and no repeats on Back')
 

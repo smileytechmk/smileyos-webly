@@ -45,6 +45,35 @@
       check(canvas.color(20, 60) == [250, 10, 20], "pictures after Reload")
       print("Parallel loading, sheet order, Back from memory and Reload passed")
 
+      // Stop the renderer behind a scrolled page which has history on both sides.
+      await visit("/long", "Long")
+      await visit("/plain", "Plain")
+      tab.previous()
+      await loaded("Long")
+      tab.wheel(700)
+      await eventually("scroll") { canvas.scroll == 700 }
+      let old = tab.worker
+      old?.stop()
+      tab.wheel(10)
+      await eventually("new renderer") { tab.worker !== old && !tab.loading }
+      check(tab.window.title == "Long" && canvas.scroll == 700, "page and position after a crash")
+      check(tab.status.stringValue.contains("reloaded"), "say what happened")
+      check(tab.back.isEnabled && tab.forward.isEnabled, "history after a crash")
+      tab.next()
+      await loaded("Plain")
+      tab.previous()
+      await loaded("Long")
+      check(canvas.scroll == 700, "position in restored history")
+      // This build stops the renderer whenever it loads /crash.
+      await visit("/crash", "This page isn’t working — Webly")
+      check(tab.address.stringValue.hasSuffix("/crash"), "address of a page that stops")
+      tab.refresh()
+      await eventually("reload a page that stops") { !tab.loading }
+      check(tab.window.title.hasPrefix("This page isn’t working"), "no endless reload")
+      tab.previous()
+      await loaded("Long")
+      print("Crash recovery with history, position and no reload loop passed")
+
       testClipboard?.releaseGlobally()
       print("LOCAL TEST PASSED")
       exit(0)

@@ -90,6 +90,28 @@ impl History {
             .get(self.cursor.checked_add_signed(delta)?)
             .map(|e| e.0.as_str())
     }
+    /// The newest entries within `limit` bytes of addresses around the current one, for a
+    /// host that has to start a new renderer.
+    pub fn snapshot(&self, limit: usize) -> (&[(String, i32)], usize) {
+        let mut size = 0;
+        let mut fits = |e: &(String, i32)| {
+            size += e.0.len() + 16;
+            size <= limit
+        };
+        let (mut a, mut b) = (self.cursor, self.cursor);
+        while b < self.entries.len() && fits(&self.entries[b]) {
+            b += 1;
+        }
+        while a > 0 && b > self.cursor && fits(&self.entries[a - 1]) {
+            a -= 1;
+        }
+        (&self.entries[a..b], self.cursor - a)
+    }
+    pub fn restored(mut entries: Vec<(String, i32)>, cursor: usize) -> Self {
+        entries.truncate(256);
+        let cursor = cursor.min(entries.len().saturating_sub(1));
+        Self { entries, cursor }
+    }
     pub fn save_scroll(&mut self, scroll: i32) {
         if let Some(entry) = self.entries.get_mut(self.cursor) {
             entry.1 = scroll;
@@ -126,6 +148,17 @@ fn navigation() {
     assert_eq!(h.relative(1), Some("c"));
     h.commit("d".into(), None);
     assert_eq!(h.relative(1), None);
+    h.commit("e".into(), None);
+    h.commit("d".into(), Some(-1));
+    h.save_scroll(70);
+    let (entries, cursor) = h.snapshot(4096);
+    let copy = History::restored(entries.to_vec(), cursor);
+    assert_eq!((copy.current(), copy.scroll()), (Some("d"), 70));
+    assert_eq!((copy.relative(-1), copy.relative(1)), (h.relative(-1), Some("e")));
+    // A tight limit keeps the current page and drops what is farthest away.
+    let (entries, cursor) = h.snapshot(20);
+    assert_eq!((entries.len(), entries[cursor].0.as_str()), (1, "d"));
+    assert!(History::restored(Vec::new(), 9).current().is_none());
     assert_eq!(address_of("example.org").unwrap(), "https://example.org");
     assert!(address_of("two words").is_none());
     assert!(address::self_test());

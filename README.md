@@ -112,7 +112,7 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Page resource budget | Enforced | CSS loads first, then pictures, with up to six downloads at once. The host skips CSS that would exceed 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
 | Viewport and pixel density | Partial | Width and height each cap at 4,096 pixels. Drawing uses one raster pixel per view point, so Retina text can look soft. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
-| Isolation and distribution | Preview only | Separate processes limit the impact of a crash. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
+| Isolation and distribution | Preview only | Separate processes limit the impact of a crash. A stopped tab reloads once with its history and position. If the page stops again within a minute, Webly shows a message instead. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
 
 ## Standalone example and checks
 

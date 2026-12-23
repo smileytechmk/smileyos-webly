@@ -11,7 +11,9 @@ let home = "webly://home/"
   let rail = Rail(), startPage = StartPage(), browserPage = NSScrollView()
   let refine = NSSearchField()
   private var pageTop: NSLayoutConstraint!
-  private var worker: Renderer?
+  private(set) var worker: Renderer?
+  private var savedHistory: Data?  // from the last load, for a renderer that has to be replaced
+  private var lastStop: (url: String, time: Date)?
   private var current = "", serial = 0, scroll: CGFloat = 0
   private var pending: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
@@ -363,12 +365,21 @@ let home = "webly://home/"
           drawing = false
           wheel(0)
         }
-      } catch { if gen == serial { failure(error) } }
+      } catch {
+        guard gen == serial else { return }
+        if error is RendererStopped { recover(current, by: 0) } else { failure(error) }
+      }
     }
+  }
+  /// Try a page again in a new renderer. If it stops there too, show a page that says so.
+  private func recover(_ url: String, by: Int?, typed: Bool = false) {
+    let again = lastStop.map { $0.url == url && $0.time.timeIntervalSinceNow > -60 } ?? false
+    lastStop = (url, Date())
+    navigate(url, by: by, typed: typed, recovery: again ? .explain : .retry)
   }
   func failure(_ error: Error) {
     drawing = false
-    if worker?.isRunning != true {
+    if error is RendererStopped || worker?.isRunning != true {
       worker = nil
       current = ""
       canvas.reset()
@@ -378,7 +389,11 @@ let home = "webly://home/"
     address.stringValue = current
     status.stringValue = "Couldn’t load page. " + error.localizedDescription
   }
-  func navigate(_ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false) {
+  enum Recovery { case none, retry, explain }
+  func navigate(
+    _ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false,
+    recovery: Recovery = .none
+  ) {
     serial += 1
     pending?.cancel()
     let gen = serial
@@ -394,14 +409,19 @@ let home = "webly://home/"
     address.stringValue = current
     // Reload asks the server again. Back and forward show the page as it was, if still in memory.
     let cache: URLRequest.CachePolicy =
-      by == 0
+      by == 0 && recovery == .none
       ? .reloadIgnoringLocalCacheData
       : by == nil ? .useProtocolCachePolicy : .returnCacheDataElseLoad
     pending = Task { @MainActor in
       defer { if gen == serial { loading = false } }
       do {
         try Task.checkCancellation()
-        if worker == nil { worker = try Renderer() }
+        if worker?.isRunning != true {
+          worker = try Renderer()
+          if let savedHistory {
+            _ = try await send("restore", ["scroll": canvas.scroll], savedHistory, gen)
+          }
+        }
         var destination = url
         if typed {
           let resolved = try await send("resolve", ["url": url], Data(), gen)
@@ -420,6 +440,8 @@ let home = "webly://home/"
           if !term.isEmpty {
             results = try await Learning.search(term, pictures: place == .pictures)
           }
+        } else if recovery == .explain {
+          unsupported = "crash"
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
           do {
@@ -439,6 +461,7 @@ let home = "webly://home/"
         if let unsupported { params["unsupported"] = unsupported }
         if let by { params["by"] = by }
         let info = try await send("load", params, data, gen)
+        savedHistory = try info["history"].map { try JSONSerialization.data(withJSONObject: $0) }
         current = final
         address.stringValue = final
         ready = true
@@ -447,7 +470,9 @@ let home = "webly://home/"
         browserPage.isHidden = native == nil
         canvas.isHidden = native != nil
         rail.select(native?.0 ?? .web)
-        status.stringValue = "Webly preview   ·   Remote scripts disabled"
+        status.stringValue =
+          recovery == .retry
+          ? "The page stopped and was reloaded." : "Webly preview   ·   Remote scripts disabled"
         if let (place, term) = native {
           window.title = term.isEmpty ? place.title : term + " · " + place.title
           browserPage.layoutSubtreeIfNeeded()
@@ -544,7 +569,14 @@ let home = "webly://home/"
           return true
         }
         if pending > 0 { _ = try await send("draw", [:], Data(), gen) }
-      } catch { if gen == serial { failure(error) } }
+      } catch {
+        guard gen == serial else { return }
+        if error is RendererStopped, recovery != .explain {
+          recover(url, by: by, typed: typed)
+        } else {
+          failure(error)
+        }
+      }
     }
   }
 }
