@@ -13,6 +13,12 @@ final class Canvas: NSView {
   private(set) var highlights: [NSRect] = []
   private(set) var selected = false
   private(set) var scroll = 0
+  /// The page field that takes the keys, and the text an input method is composing in it.
+  private(set) var field: PageField?
+  var marked: NSRange?
+  #if LOCAL_TEST
+    var testChoice: Int?
+  #endif
   private var anchor: NSPoint?
   private var dragged = false
   private var clicks = 0
@@ -24,6 +30,8 @@ final class Canvas: NSView {
 
   func reset() {
     page = nil
+    field = nil
+    marked = nil
     hits = []
     highlights = []
     selected = false
@@ -36,6 +44,11 @@ final class Canvas: NSView {
       page = image
       pageSize = size
       scroll = info["scroll"] as? Int ?? 0
+      field = PageField(info["field"])
+      if field == nil && marked != nil {
+        marked = nil
+        inputContext?.discardMarkedText()
+      }
       hits = (info["hits"] as? [[Any]] ?? []).compactMap { row in
         guard row.count == 5, let x = row[0] as? Int, let y = row[1] as? Int,
           let w = row[2] as? Int, let h = row[3] as? Int
@@ -124,6 +137,10 @@ final class Canvas: NSView {
   }
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
+    if marked != nil {
+      inputContext?.discardMarkedText()
+      unmarkText()
+    }
     endGesture()
     let p = point(event)
     anchor = NSPoint(x: p.x, y: p.y + CGFloat(scroll))
@@ -178,7 +195,9 @@ final class Canvas: NSView {
   }
 
   @objc func copy(_ sender: Any?) { tab?.command("copy") }
-  override func selectAll(_ sender: Any?) { tab?.command("select", ["mode": "all"]) }
+  override func selectAll(_ sender: Any?) {
+    if field != nil { edit("selectAll") } else { tab?.command("select", ["mode": "all"]) }
+  }
   @objc private func copyLink(_ sender: NSMenuItem) {
     if let url = sender.representedObject as? String { tab?.writeClipboard(url) }
   }
@@ -198,7 +217,12 @@ final class Canvas: NSView {
       }
       menu.addItem(.separator())
     }
-    if selected {
+    if field != nil {
+      menu.addItem(withTitle: "Cut", action: #selector(cut(_:)), keyEquivalent: "x").target = self
+      menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "v").target =
+        self
+    }
+    if selected || field?.selection.length ?? 0 > 0 {
       menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "c").target = self
     }
     menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "a")
@@ -210,7 +234,18 @@ final class Canvas: NSView {
     tab?.wheel(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 32))
   }
   override func keyDown(with event: NSEvent) {
+    if field != nil && !event.modifierFlags.contains(.command) || marked != nil {
+      endHover()
+      interpretKeyEvents([event])
+      return
+    }
+    // Command with an arrow or Delete also edits. Menu commands never arrive here.
+    if field != nil && [51, 117, 123, 124, 125, 126].contains(event.keyCode) {
+      interpretKeyEvents([event])
+      return
+    }
     switch event.keyCode {
+    case 48: edit(event.modifierFlags.contains(.shift) ? "backtab" : "tab")
     case 53: tab?.command("select", ["mode": "clear"])
     case 125: tab?.wheel(48)
     case 126: tab?.wheel(-48)

@@ -5,7 +5,7 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,
 details, summary, fieldset, optgroup, frameset, frame { display: block; }
 head, link, meta, script, style, title, template, noscript, datalist, param, base, basefont, area, map, noembed, noframes,
-rp, [hidden]:not([hidden=until-found]), input[type=hidden], dialog:not([open]), audio:not([controls]), object, embed,
+rp, [hidden]:not([hidden=until-found]), dialog:not([open]), audio:not([controls]), object, embed,
 source, track, slot, colgroup > col { display: none; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; }
@@ -36,6 +36,7 @@ ul { list-style-type: disc; }
 ul ul, ol ul, menu ul, dir ul { list-style-type: circle; }
 ul ul ul, ol ul ul, ul ol ul, ol ol ul { list-style-type: square; }
 ol ol, ol ul, ul ol, ul ul, menu ol, menu ul { margin-top: 0; margin-bottom: 0; }
+input[type=hidden] { display: none !important; }
 hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
 fieldset { margin-left: 2px; margin-right: 2px; border: 2px groove ThreeDFace; padding: 0.35em 0.75em 0.625em; }
 legend { padding-left: 2px; padding-right: 2px; }

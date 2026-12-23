@@ -158,10 +158,84 @@ try:
         assert cmd('find',url='Coming soon')[0]['count']==1
     print('Worker placeholders, static links and script-only fallback passed')
     cmd('load',b'<body style="margin:0"><input type="text" style="width:160px;height:36px">',url=address)
-    assert cmd('click',x=16,y=16)[0]['unsupportedControl']
+    info,_=cmd('click',x=16,y=16)
+    assert info['field'] and not info.get('message'),info
     cmd('load',b'<body style="margin:0"><input type="checkbox">',url=address)
-    assert not cmd('click',x=8,y=8)[0].get('unsupportedControl')
-    print('Static form feedback passed')
+    info,_=cmd('click',x=8,y=8)
+    assert not info['field'] and not info.get('message')
+    # Typing, moving, choosing and sending. Fields are 30 px high, one below the other.
+    form = """<body style="margin:0"><style>input,select,textarea,button{{display:block;box-sizing:border-box;margin:0;width:200px;height:30px;font:16px Arial}}
+        textarea{{height:90px}}</style><form action="/send?old=1" method={}>
+        <input name=who maxlength=8 value="Ana"><input name=mail required><textarea name=note></textarea>
+        <select name=size><option value=s>Small<option value=m disabled>Medium<option value=l>Large</select>
+        <button name=go value=1>Send</button><input type=reset><input type=hidden name=id value=7></form>"""
+    def edit(action,text='',**args):
+        return cmd('edit',text.encode(),action=action,**args)[0]
+    def typed(y):  # everything in the field at y
+        cmd('click',x=190,y=y)
+        edit('selectAll')
+        return cmd('copy')[1].decode()
+    cmd('load',form.format('post').encode(),url=address)
+    info,before=cmd('click',x=190,y=15)
+    assert info['field']['selection']==[3,0],info['field']
+    edit('insert',' Марија')
+    assert typed(15)=='Ana Мари','maxlength'
+    typed(105)
+    edit('insert','x\u0065\u0301👩‍👩‍👧z')
+    edit('left'); edit('deleteBack')
+    assert typed(105)=='xe\u0301z','a joined emoji is one letter'
+    typed(15)
+    edit('insert','one two'); edit('wordLeft',extend=True)
+    info=edit('insert','2')
+    assert typed(15)=='one 2' and info['field']['selection']==[5,0]
+    # An input method composes, then settles, then replaces the letter before the caret.
+    edit('mark','n'); edit('mark','ni'); edit('insert','你')
+    edit('insert','e'); edit('insert','é',replace=[1,1])
+    assert typed(15)=='你é'
+    # The required field stops the form and gets the keys.
+    info,_=cmd('click',x=20,y=195)
+    assert 'required' in info['message'] and 38<info['field']['caret'][1]+8<60,info
+    info=edit('insert','a&b=c@example.org')
+    info=edit('tab')
+    edit('insert','first line that is long enough to wrap\r\nsecond')
+    down=info['field']['caret'][1]
+    assert edit('top')['field']['caret'][1]<=down
+    info=edit('down'); assert info['field']['caret'][1]==down+19,(info,down)
+    edit('bottom')
+    assert edit('tab')['leave'] and not edit('left').get('field')
+    info,_=cmd('click',x=50,y=165)
+    assert info['menu']['items']==[['Small',True],['Medium',False],['Large',True]] and info['menu']['selected']==0
+    cmd('choose',index=2)
+    info,body=cmd('click',x=20,y=195)
+    want=b'who=%E4%BD%A0%C3%A9&mail=a%26b%3Dc%40example.org&note=first+line+that+is+long+enough+to+wrap%0D%0Asecond&size=l&go=1&id=7'
+    assert info['submit']=='https://example.org/send?old=1' and body==want,(info,body)
+    cmd('click',x=20,y=225)
+    assert typed(15)=='Ana','reset'
+    # GET replaces the query. Enter presses the first submit button.
+    cmd('load',form.format('get').replace(' required','').encode(),url=address)
+    cmd('click',x=190,y=15)
+    assert edit('enter')['next']=='https://example.org/send?who=Ana&mail=&note=&size=s&go=1&id=7'
+    # What must not be sent.
+    for body,word in ((b'<input name=a><input type=password name=p><button>In</button>',b'sign in'),
+            (b'<input type=file required><button>In</button>',b'file'),
+            (b'<button formaction="http://example.org/">In</button>',b'secure'),
+            (b'<button formaction="https://192.168.1.1/">In</button>',b'local network'),
+            (b'<button type=button>In</button>',b'scripts')):
+        cmd('load',b'<body style="margin:0"><style>input{display:none}input[type=password],input[type=file]{display:inline-block;position:absolute;top:99px}button{display:block;width:90px;height:30px}</style><form method=post>'+body,url=address)
+        info,sent=cmd('click',x=20,y=15)
+        assert word.decode() in info.get('message','') and 'submit' not in info and not info['next'],(word,info)
+    cmd('load',b'<body style="margin:0"><input type=password style="width:160px;height:30px">',url=address)
+    info,_=cmd('click',x=16,y=16)
+    assert 'Passwords' in info['message'] and not info['field'] and not edit('insert','x')['field']
+    # History knows which page answered a form, also in a new renderer.
+    cmd('load',b'<title>Answer</title>',url='https://example.org/send',posted=True)
+    info,_=cmd('load',b'<title>After</title>',url='https://example.org/after')
+    assert cmd('relative',by=-1)[0]=={'next':'https://example.org/send','posted':True}
+    cmd('restore',json.dumps(info['history']).encode())
+    assert cmd('relative',by=-1)[0]['posted'] and not cmd('relative',by=-2)[0]['posted']
+    info,_=cmd('load',url='https://example.org/send',unsupported='form',posted=True,by=-1)
+    assert info['title'].startswith('Send the form again')
+    print('Typing, choosing, form requests and refusals passed')
     # Styles and pictures may come from other hosts, trackers and the local network may not.
     page = b"""<link rel=stylesheet href=https://cdn.example.net/a.css><img src=https://img.example.net/b.png>
         <img src=https://www.google-analytics.com/c.png><img src=https://192.168.1.1/d.png>

@@ -172,7 +172,7 @@ pub fn toggle_target(doc: &Document, n: NodeId) -> Vec<NodeId> {
     Vec::new()
 }
 
-fn radio_peers(doc: &Document, target: NodeId) -> Vec<NodeId> {
+pub fn radio_peers(doc: &Document, target: NodeId) -> Vec<NodeId> {
     let name = String::from(doc.attr(target, "name").unwrap_or(""));
     let form = form_of(doc, target);
     let scope = if form != NONE && form != target {

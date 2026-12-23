@@ -286,18 +286,24 @@ impl Images for NoImages {
     }
 }
 
+#[path = "render_field.rs"]
+pub mod field;
+
 /// What the renderer needs to know about interactive state.
 #[derive(Clone, Copy)]
 pub struct UiState {
     pub focus: NodeId,
     pub caret: bool,
+    /// The caret and the other end of the selection in the focused field: byte offsets, past the end = the end.
+    pub at: usize,
+    pub anchor: usize,
     pub hover_link: NodeId,
     pub accent: Color,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { focus: NONE, caret: false, hover_link: NONE, accent: Color::rgb(0x2f, 0x6f, 0xe0) }
+        UiState { focus: NONE, caret: false, at: usize::MAX, anchor: usize::MAX, hover_link: NONE, accent: Color::rgb(0x2f, 0x6f, 0xe0) }
     }
 }
 
@@ -1895,59 +1901,54 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
         }
     };
     match kind {
-        ReplacedKind::TextInput | ReplacedKind::Password => {
-            let v = value("");
-            let (text, col) = if v.is_empty() {
+        ReplacedKind::TextInput | ReplacedKind::Password | ReplacedKind::TextArea => {
+            let multi = kind == ReplacedKind::TextArea;
+            let v = if multi { el.and_then(|e| e.value.clone()).unwrap_or_else(|| doc.text_content(node)) } else { value("") };
+            let (mut at, mut anchor) = (ui.at.min(v.len()), ui.anchor.min(v.len()));
+            let empty_v = v.is_empty();
+            let (s, col) = if empty_v {
                 (String::from(el.and_then(|e| e.attr("placeholder")).unwrap_or("")), look.placeholder.unwrap_or(Color::rgb(0x75, 0x75, 0x75)))
             } else if kind == ReplacedKind::Password {
+                // the caret counts letters of the value: three bytes for each bullet
+                let bullets = |i: usize| v.char_indices().take_while(|(j, _)| *j < i).count() * 3;
+                (at, anchor) = (bullets(at), bullets(anchor));
                 (v.chars().map(|_| '\u{2022}').collect::<String>(), color)
             } else {
                 (v, color)
             };
-            // keep the end of a long value in sight
-            let mut s = text.as_str();
-            while !s.is_empty() && width(s) > w - 1 {
-                let mut it = s.char_indices();
-                it.next();
-                s = it.next().map(|(i, _)| &s[i..]).unwrap_or("");
-            }
-            let tw = width(s);
-            txt(t, tc, x, ty, s, col);
-            ring(t);
-            if focused && ui.caret {
-                let cx = if v_is_empty(el) { x } else { (x + tw).min(x + w - k) };
-                let top = (ty - px as i32 / 8).max(by + 1);
-                let bottom = (ty + (px as i32 * 5) / 4 + px as i32 / 8).min(by + bh - 1);
-                rect(t, c, cx, top, k, bottom - top, color);
-            }
-        }
-        ReplacedKind::TextArea => {
-            let v = el.and_then(|e| e.value.clone()).unwrap_or_else(|| doc.text_content(node));
-            let empty_v = v.is_empty();
-            let (v, col) = if empty_v { (String::from(el.and_then(|e| e.attr("placeholder")).unwrap_or("")), look.placeholder.unwrap_or(Color::rgb(0x75, 0x75, 0x75))) } else { (v, color) };
-            let lh = (px as i32 * 6) / 5;
-            let mut yy = ty;
-            let mut last_w = 0;
-            for line in v.split('\n') {
-                if yy > ty && yy + lh > y + h {
+            let on_edge = |i: usize| (0..=i).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+            (at, anchor) = if empty_v { (0, 0) } else { (on_edge(at), on_edge(anchor)) };
+            let view = field::rows(&s, multi, w, h, px, look, focused.then_some(at));
+            let lh = if multi { field::line_height(px) } else { 0 };
+            let (from, to) = (at.min(anchor), at.max(anchor));
+            for (i, &(a, b)) in view.rows.iter().enumerate().skip(view.top) {
+                let yy = ty + (i - view.top) as i32 * lh;
+                if yy > ty && yy + lh > y + h + lh / 3 {
                     break;
                 }
-                txt(t, tc, x, yy, line, col);
-                last_w = width(line);
-                yy += lh;
+                let top = if multi { yy } else { (ty - px as i32 / 8).max(by + 1) };
+                let bottom = if multi { yy + lh } else { (ty + (px as i32 * 5) / 4 + px as i32 / 8).min(by + bh - 1) };
+                let place = |i: usize| if i == a { x - view.shift } else { x - view.shift + width(&s[a..i]) };
+                if focused && from < to && from <= b && to > a {
+                    let (l, r) = (place(from.max(a)), place(to.min(b)));
+                    // a selected line break shows as a little space
+                    let r = if to > b && multi { r + 4 * k } else { r };
+                    rect(t, tc, l, top, r - l, bottom - top, Color::rgb(0xb4, 0xd5, 0xfe));
+                }
+                txt(t, tc, x - view.shift, yy, &s[a..b], col);
+                let last = view.rows.get(i + 1).is_none_or(|n| at < n.0);
+                if focused && ui.caret && at >= a && last {
+                    rect(t, c, place(at).min(x + w - k), top, k, bottom - top, color);
+                }
             }
             // Chrome's resize grip: two short slanted lines in the corner
-            if !bare && bw >= 20 * k && bh >= 20 * k {
+            if multi && !bare && bw >= 20 * k && bh >= 20 * k {
                 let (gx8, gy8) = ((bx + bw - 3 * k) * 8, (by + bh - 3 * k) * 8);
                 let g = Color::rgb(0x76, 0x76, 0x76);
                 aa_polyline(t, c, &[(gx8 - 48 * k, gy8), (gx8, gy8 - 48 * k)], 8 * k, g);
                 aa_polyline(t, c, &[(gx8 - 22 * k, gy8), (gx8, gy8 - 22 * k)], 8 * k, g);
             }
             ring(t);
-            if focused && ui.caret {
-                let cx = if empty_v { x } else { (x + last_w).min(x + w - k) };
-                rect(t, c, cx, yy - lh, k, lh, color);
-            }
         }
         ReplacedKind::Checkbox => {
             let on = el.map(|e| e.checked.unwrap_or_else(|| e.has_attr("checked"))).unwrap_or(false);
@@ -2096,10 +2097,6 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
     }
 }
 
-fn v_is_empty(el: Option<&crate::dom::Element>) -> bool {
-    el.map(|e| e.value.as_deref().unwrap_or(e.attr("value").unwrap_or("")).is_empty()).unwrap_or(true)
-}
-
 trait ClampF {
     fn clamp_f(self, lo: f32, hi: f32) -> f32;
 }
@@ -2222,6 +2219,8 @@ pub fn widget_nonce(items: &[Item], doc: &Document, ui: &UiState) -> u64 {
         }
         if *node == ui.focus {
             h.b(&[2, ui.caret as u8]);
+            h.b(&ui.at.to_le_bytes());
+            h.b(&ui.anchor.to_le_bytes());
         }
     }
     h.0
@@ -2281,6 +2280,8 @@ fn widget_state_hash(doc: &Document, ui: &UiState, node: NodeId) -> u64 {
     }
     if node == ui.focus {
         h.b(&[2, ui.caret as u8]);
+        h.b(&ui.at.to_le_bytes());
+        h.b(&ui.anchor.to_le_bytes());
     }
     h.0
 }

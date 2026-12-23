@@ -48,7 +48,8 @@ final class Renderer: @unchecked Sendable {
     guard len <= max else { throw CocoaError(.fileReadTooLarge) }
     return try read(len)
   }
-  func request(_ q: Fields, _ body: Data = Data()) async throws -> Reply {
+  /// On the main actor up to the queue, so that keys reach the page in the order they were typed.
+  @MainActor func request(_ q: Fields, _ body: Data = Data()) async throws -> Reply {
     try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
         do {

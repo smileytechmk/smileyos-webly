@@ -17,13 +17,17 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
   // Delegate calls arrive on the session's serial queue. The continuation is set before resume.
   private var data = Data()
   private var failure: Error?
+  private var posted = false
   private var continuation: CheckedContinuation<(URL, Data), Error>?
   init(origin: URL?, kind: Network.Resource) {
     self.origin = origin
     self.kind = kind
     limit = origin == nil ? 8 << 20 : 2 << 20
   }
+  /// Did the last request, after any redirects, still carry the form?
+  var answersForm: Bool { posted }
   func run(_ request: URLRequest) async throws -> (URL, Data) {
+    posted = request.httpMethod == "POST"
     let task = Network.session.dataTask(with: request)
     task.delegate = self
     return try await withTaskCancellationHandler {
@@ -44,6 +48,7 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
       completionHandler(nil)
       return
     }
+    posted = request.httpMethod == "POST"
     completionHandler(request)
   }
   private func check(_ response: URLResponse) throws {
@@ -149,6 +154,23 @@ enum Network {
       request.setValue("Webly/0.1 (macOS developer preview)", forHTTPHeaderField: "User-Agent")
     }
     return try await Download(origin: origin, kind: kind).run(request)
+  }
+  /// Sends a form once. The last result says whether the page is the direct answer to it, and
+  /// not one the site redirected to.
+  static func post(_ url: URL, form: Data, from page: URL?) async throws -> (URL, Data, Bool) {
+    guard secure(url) else { throw URLError(.unsupportedURL) }
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    request.httpMethod = "POST"
+    request.httpBody = form
+    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    // Sites check this against forged requests. Other sites are not told where the form was.
+    if let page, sameOrigin(page, url), let host = url.host {
+      let port = url.port.map { ":\($0)" } ?? ""
+      request.setValue("https://" + host + port, forHTTPHeaderField: "Origin")
+    }
+    let download = Download(origin: nil, kind: .document)
+    let (final, data) = try await download.run(request)
+    return (final, data, download.answersForm)
   }
   /// Runs up to six jobs at once and hands over each result as soon as it is ready.
   static func parallel<T: Sendable, R: Sendable>(

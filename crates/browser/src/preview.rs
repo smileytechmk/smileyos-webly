@@ -169,6 +169,13 @@ pub fn unsupported(base: &str, kind: &str, w: usize, h: usize) -> Page {
                 "Webly’s renderer stopped twice on this page. Your other tabs and this tab’s history are safe. Go back, or reload to try again.",
             )
         }
+        "form" => {
+            label = "Form already sent";
+            (
+                "Send the form again?",
+                "This page was the answer to a form. Webly does not send a form twice by itself, because that could repeat an order or a message. Go back to the form if you want to send it again.",
+            )
+        }
         "pdf" => ("PDF documents", "Webly can’t display this PDF yet."),
         "audio" => ("Audio playback", "Webly can’t play this audio file yet."),
         "video" => ("Video playback", "Webly can’t play this video file yet."),

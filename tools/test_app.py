@@ -13,6 +13,7 @@ APP = ROOT / 'target/local-test/Webly.app/Contents/MacOS/Webly'
 lock = threading.Lock()
 hits, active, peak, port = Counter(), 0, 0, 0
 headers = {}
+forms = []
 
 
 def png(w, h, rgb):
@@ -46,6 +47,14 @@ def respond(path):
                      f'<link rel=stylesheet href={cdn}/cdn.css>'), 0, 'no-store'
     if path == '/cdn.css':
         return 'text/css', b'body{margin:0;background:rgb(4,90,60)}', 0, 'no-store'
+    if path.startswith('/form'):
+        method, action = ('get', '/found') if path.endswith('get') else ('post', '/moved' if path.endswith('redirect') else '/answer')
+        return *page('Form', f'<form method={method} action={action}><input name=who value=Ana><textarea name=note></textarea>'
+                     '<select name=size><option value=s>Small<option value=l>Large</select><button name=go value=1>Send</button></form>',
+                     '<style>body{margin:0}input,select,textarea,button{display:block;box-sizing:border-box;margin:0;width:200px;height:30px}'
+                     'textarea{height:90px}</style>'), 0, 'no-store'
+    if path.startswith('/found?'):
+        return *page('Found', '<p>x</p>'), 0, 'no-store'
     if path == '/crash':
         return *page('Crash', '<p>x</p>'), 0, 'no-store'
     if path.startswith('/s') and path.endswith('.css'):
@@ -86,6 +95,22 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 active -= 1
 
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+        with lock:
+            forms.append((self.path, body, dict(self.headers)))
+        moved = self.path == '/moved'
+        kind, answer = page('Answer', '<p>Thank you</p>')
+        time.sleep(.2)
+        self.send_response(303 if moved else 200)
+        if moved:
+            self.send_header('Location', '/plain')
+            answer = b''
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
     def log_message(self, *args):
         pass
 
@@ -125,6 +150,11 @@ def main():
     host, sent = headers['/icdn.png']
     assert host.startswith('127.0.0.1') and not {'Cookie', 'Referer', 'Origin'} & set(sent), sent
     assert 3 <= peak <= 6, f'{peak} requests at once'
+    assert [f[0] for f in forms] == ['/answer', '/moved'], forms
+    assert forms[0][1] == 'who=Ana+B%C3%A9&note=one%0D%0Atwo+%26+three&size=l&go=1', forms[0]
+    sent = forms[0][2]
+    assert sent['Origin'] == base and sent['Content-Type'] == 'application/x-www-form-urlencoded', sent
+    assert not {'Cookie', 'Referer'} & set(sent) and not hits['/answer'], sent
     print(f'Server saw up to {peak} requests at once and no repeats on Back')
 
 

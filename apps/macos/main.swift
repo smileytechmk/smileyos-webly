@@ -14,6 +14,8 @@ let home = "webly://home/"
   private(set) var worker: Renderer?
   private var savedHistory: Data?  // from the last load, for a renderer that has to be replaced
   private var lastStop: (url: String, time: Date)?
+  /// The page is the answer to a sent form. It is never asked for again without the reader.
+  private var answersForm = false
   private var current = "", serial = 0, scroll: CGFloat = 0
   private var pending: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
@@ -205,6 +207,9 @@ let home = "webly://home/"
     board.clearContents()
     board.setString(text, forType: .string)
   }
+  func readClipboard() -> String? {
+    (app.testClipboard ?? NSPasteboard.general).string(forType: .string)
+  }
   private func searchBar(_ term: String?) {
     refine.isHidden = term == nil
     refine.stringValue = term ?? ""
@@ -269,7 +274,9 @@ let home = "webly://home/"
   @objc func previous() { if back.isEnabled { command("relative", ["by": -1]) } }
   @objc func next() { if forward.isEnabled { command("relative", ["by": 1]) } }
   @objc func start() { navigate(home) }
-  @objc func refresh() { navigate(current.isEmpty ? home : current, by: 0) }
+  @objc func refresh() {
+    navigate(current.isEmpty ? home : current, by: 0, answersForm: answersForm)
+  }
   @objc func go() {
     let value = address.stringValue
     window.makeFirstResponder(canvas)
@@ -321,6 +328,9 @@ let home = "webly://home/"
     q.merge(params) { _, new in new }
     let r = try await worker.request(q, data)
     guard serial == generation else { throw CancellationError() }
+    if r.info["submit"] != nil {
+      return r.info.merging(["form": r.payload]) { a, _ in a }
+    }
     if op == "copy" {
       if r.info["tooLarge"] as? Bool == true {
         status.stringValue = "Select less text to copy."
@@ -331,9 +341,11 @@ let home = "webly://home/"
     }
     if !r.payload.isEmpty {
       let k = r.info["scale"] as? Int ?? 1
-      guard r.payload.count == w * k * h * k * 4, let provider = CGDataProvider(data: r.payload as CFData),
+      guard r.payload.count == w * k * h * k * 4,
+        let provider = CGDataProvider(data: r.payload as CFData),
         let image = CGImage(
-          width: w * k, height: h * k, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * k * 4,
+          width: w * k, height: h * k, bitsPerComponent: 8, bitsPerPixel: 32,
+          bytesPerRow: w * k * 4,
           space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: [
             .byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue),
@@ -349,15 +361,28 @@ let home = "webly://home/"
     }
     return r.info
   }
-  func command(_ op: String, _ args: Fields = [:]) {
+  func command(_ op: String, _ args: Fields = [:], _ data: Data = Data()) {
     guard ready, browserPage.isHidden || op == "relative" else { return }
     let gen = serial
     Task { @MainActor in
       do {
-        let info = try await send(op, args, Data(), gen)
-        if let url = info["next"] as? String { navigate(url, by: args["by"] as? Int) }
-        if info["unsupportedControl"] as? Bool == true {
-          status.stringValue = "Unsupported form control · Coming soon"
+        let info = try await send(op, args, data, gen)
+        if let url = info["submit"] as? String, let form = info["form"] as? Data {
+          navigate(url, form: form)
+        } else if let url = info["next"] as? String {
+          navigate(
+            url, by: args["by"] as? Int, answersForm: info["posted"] as? Bool ?? false)
+        }
+        if let message = info["message"] as? String { status.stringValue = message }
+        if info["leave"] as? Bool == true {
+          if args["action"] as? String == "tab" {
+            window.selectKeyView(following: canvas)
+          } else {
+            window.selectKeyView(preceding: canvas)
+          }
+        }
+        if let menu = info["menu"] as? Fields, let choice = canvas.choose(menu), gen == serial {
+          command("choose", ["index": choice])
         }
         if let n = info["count"] as? Int {
           status.stringValue =
@@ -369,15 +394,22 @@ let home = "webly://home/"
         }
       } catch {
         guard gen == serial else { return }
-        if error is RendererStopped { recover(current, by: 0) } else { failure(error) }
+        if error is RendererStopped {
+          recover(current, by: 0, answersForm: answersForm)
+        } else {
+          failure(error)
+        }
       }
     }
   }
   /// Try a page again in a new renderer. If it stops there too, show a page that says so.
-  private func recover(_ url: String, by: Int?, typed: Bool = false) {
+  private func recover(
+    _ url: String, by: Int?, typed: Bool = false, answersForm: Bool = false
+  ) {
     let again = lastStop.map { $0.url == url && $0.time.timeIntervalSinceNow > -60 } ?? false
     lastStop = (url, Date())
-    navigate(url, by: by, typed: typed, recovery: again ? .explain : .retry)
+    navigate(
+      url, by: by, typed: typed, recovery: again ? .explain : .retry, answersForm: answersForm)
   }
   func failure(_ error: Error) {
     drawing = false
@@ -394,8 +426,9 @@ let home = "webly://home/"
   enum Recovery { case none, retry, explain }
   func navigate(
     _ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false,
-    recovery: Recovery = .none
+    recovery: Recovery = .none, form: Data? = nil, answersForm: Bool = false
   ) {
+    let sender = URL(string: current)
     serial += 1
     pending?.cancel()
     let gen = serial
@@ -434,6 +467,7 @@ let home = "webly://home/"
         var final = destination
         var data = Data()
         var unsupported: String?
+        var posted = answersForm
         let native = demo ? nil : Place.parse(destination)
         var results: [Link] = []
         if let (place, term) = native {
@@ -444,6 +478,20 @@ let home = "webly://home/"
           }
         } else if recovery == .explain {
           unsupported = "crash"
+        } else if answersForm {
+          unsupported = "form"
+        } else if let form {
+          guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
+          do {
+            let result = try await Network.post(u, form: form, from: sender)
+            final = result.0.absoluteString
+            data = result.1
+            posted = result.2
+          } catch let response as Network.UnsupportedDocument {
+            final = response.url.absoluteString
+            unsupported = response.format
+            posted = true
+          }
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
           do {
@@ -459,12 +507,13 @@ let home = "webly://home/"
         let searchTerm = WebSearch.term(final)
         if searchTerm != nil { try WebSearch.checkResults(data) }
         searchBar(searchTerm)
-        var params: Fields = ["url": final]
+        var params: Fields = ["url": final, "posted": posted]
         if let unsupported { params["unsupported"] = unsupported }
         if let by { params["by"] = by }
         let info = try await send("load", params, data, gen)
         savedHistory = try info["history"].map { try JSONSerialization.data(withJSONObject: $0) }
         current = final
+        self.answersForm = posted
         address.stringValue = final
         ready = true
         canvas.endGesture()
@@ -473,7 +522,7 @@ let home = "webly://home/"
         canvas.isHidden = native != nil
         rail.select(native?.0 ?? .web)
         status.stringValue =
-          recovery == .retry
+          recovery == .retry && !answersForm
           ? "The page stopped and was reloaded." : "Webly preview   ·   Remote scripts disabled"
         if let (place, term) = native {
           window.title = term.isEmpty ? place.title : term + " · " + place.title
@@ -492,7 +541,7 @@ let home = "webly://home/"
         } else {
           window.makeFirstResponder(canvas)
         }
-        if by != 0 && (final.hasPrefix("https://") || native?.1.isEmpty == false) {
+        if by != 0 && !posted && (final.hasPrefix("https://") || native?.1.isEmpty == false) {
           let detail = native?.0.title ?? URL(string: final)?.host ?? final
           app.visits.record(Link(url: final, title: window.title, detail: detail))
         }
@@ -571,7 +620,8 @@ let home = "webly://home/"
       } catch {
         guard gen == serial else { return }
         if error is RendererStopped, recovery != .explain {
-          recover(url, by: by, typed: typed)
+          // The site may have the form already: do not send it again.
+          recover(url, by: by, typed: typed, answersForm: answersForm || form != nil)
         } else {
           failure(error)
         }

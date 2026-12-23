@@ -8,12 +8,15 @@ use smiley_web::{
         style::{Cascade, Styles},
         MediaEnv, Origin, RuleIndex,
     },
-    dom::{Document, NONE},
+    dom::{Document, NodeId, NONE},
     layout::{self, LayoutResult, Viewport},
     render::{self, Target, UiState},
     script::{loader::Loader, PageCtx, Script},
     url,
 };
+
+mod editing;
+pub use editing::Action;
 
 struct Frame {
     styles: Styles,
@@ -38,6 +41,9 @@ pub struct Page {
     images: Images,
     stale: Stale,
     scale: i32,
+    field: Option<editing::Field>,
+    /// The `<select>` whose choices the host is showing.
+    menu: NodeId,
     pub scroll: i32,
 }
 fn context(frame: &Frame, env: MediaEnv, scroll: i32) -> PageCtx<'_> {
@@ -101,6 +107,8 @@ impl Page {
             script: None,
             stale: Stale::No,
             scale: 1,
+            field: None,
+            menu: NONE,
             scroll: 0,
         }
     }
@@ -301,30 +309,6 @@ impl Page {
             self.scroll as f32,
         )
     }
-    pub fn unsupported_control(&self, x: f32, y: f32) -> bool {
-        if self.script.is_some() {
-            return false;
-        }
-        let mut n = self.hit(x, y);
-        while n != NONE {
-            match self.doc.tag(n) {
-                "input" => {
-                    return !matches!(
-                        self.doc
-                            .attr(n, "type")
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "checkbox" | "radio"
-                    )
-                }
-                "textarea" | "select" | "button" => return true,
-                "a" => return false,
-                _ => n = self.doc.node(n).parent,
-            }
-        }
-        false
-    }
     pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
         let n = self.hit(x, y);
         if n == NONE {
@@ -404,6 +388,7 @@ impl Page {
             self.env.width as usize * k as usize,
             self.env.height as usize * k as usize,
         );
+        let ui = self.field.as_ref().map_or_else(UiState::default, |f| f.ui());
         let mut pixels = vec![255; w * h * 4];
         let mut t = Target {
             buf: &mut pixels,
@@ -418,7 +403,7 @@ impl Page {
             &self.doc,
             &mut t,
             &mut self.images,
-            &UiState::default(),
+            &ui,
             0,
             self.scroll * k,
         );
