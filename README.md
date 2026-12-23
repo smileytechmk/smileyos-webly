@@ -125,9 +125,10 @@ cargo build --locked --release -p smiley-js --example run
 bash crates/js/tests/run.sh
 cargo build --locked --release -p webly-worker
 python3 tools/test_worker.py
+python3 tools/fuzz_worker.py
 ```
 
-The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
+The fuzz check loads repeatable malformed documents and fails if the renderer crashes or hangs. [CI](.github/workflows/ci.yml) runs these checks and builds the Mac app. The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
 
 ```sh
 dist/Webly.app/Contents/MacOS/Webly --smoke-test
