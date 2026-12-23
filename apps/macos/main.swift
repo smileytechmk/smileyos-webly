@@ -316,7 +316,8 @@ let home = "webly://home/"
   ) async throws -> Fields {
     guard serial == generation, let worker else { throw CancellationError() }
     let (w, h) = size
-    var q: Fields = ["op": op, "w": w, "h": h]
+    let density = Int(window.backingScaleFactor.rounded())
+    var q: Fields = ["op": op, "w": w, "h": h, "scale": density]
     q.merge(params) { _, new in new }
     let r = try await worker.request(q, data)
     guard serial == generation else { throw CancellationError() }
@@ -329,15 +330,16 @@ let home = "webly://home/"
       return r.info
     }
     if !r.payload.isEmpty {
-      guard r.payload.count == w * h * 4, let provider = CGDataProvider(data: r.payload as CFData),
+      let k = r.info["scale"] as? Int ?? 1
+      guard r.payload.count == w * k * h * k * 4, let provider = CGDataProvider(data: r.payload as CFData),
         let image = CGImage(
-          width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+          width: w * k, height: h * k, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * k * 4,
           space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: [
             .byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue),
           ], provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
       else { throw CocoaError(.fileReadCorruptFile) }
-      canvas.update(r.info, image: image)
+      canvas.update(r.info, image: image, size: NSSize(width: w, height: h))
       let title = r.info["title"] as? String ?? ""
       window.title = title.isEmpty ? "Webly" : title
       back.isEnabled = r.info["back"] as? Bool ?? false

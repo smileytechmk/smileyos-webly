@@ -98,6 +98,8 @@ pub struct WidgetLook {
     pub accent: Option<Color>,
     /// `::placeholder` colour (None = Chrome's grey #757575)
     pub placeholder: Option<Color>,
+    /// device pixels per CSS pixel (`scale::for_paint`), for the built-in parts
+    pub scale: u8,
     /// a file input's button, in the content box
     pub button: Option<ButtonLook>,
 }
@@ -213,6 +215,7 @@ fn widget_look(cx: &LayoutCtx, b: &LBox, rk: ReplacedKind, op: f32) -> WidgetLoo
     let frame = [fr(b.border[3] + b.padding[3]), fr(b.border[0] + b.padding[0]), fr(b.border[1] + b.padding[1]), fr(b.border[2] + b.padding[2])];
     let button = if rk == ReplacedKind::File { Some(file_button_look(cx, s, op)) } else { None };
     WidgetLook {
+        scale: 1,
         face: super::font_key(s),
         size4: size4(s.font_size),
         bold: s.bold(),

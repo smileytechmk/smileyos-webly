@@ -142,7 +142,16 @@ fn kept_key(inner: &[Item], layer: &LayerPaint, dest: (i32, i32, i32, i32), ui: 
 }
 
 /// The biggest picture a layer gets (pixels); a bigger one paints its items without effects.
-const MAX_LAYER_PX: usize = 4 << 20;
+static MAX_LAYER_PX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(4 << 20);
+
+fn max_layer_px() -> usize {
+    MAX_LAYER_PX.load(Ordering::Relaxed)
+}
+
+/// A host that paints at more than one device pixel per CSS pixel needs bigger pictures for the same page.
+pub fn set_layer_max(pixels: usize) {
+    MAX_LAYER_PX.store(pixels, Ordering::Relaxed);
+}
 
 /// The page painted under a list of fixed items (a backdrop filter of a fixed box sees it): its items and offsets.
 #[derive(Clone, Copy)]
@@ -756,7 +765,7 @@ pub(super) fn paint_isolated(t: &mut Target, clip: Clip, inner: &[Item], layer: 
     let whole = (src.0.div_euclid(8) * 8, src.1.div_euclid(8) * 8, (src.0 + src.2 + 7).div_euclid(8) * 8, (src.1 + src.3 + 7).div_euclid(8) * 8);
     let whole_px = ((whole.2 - whole.0) as usize) * ((whole.3 - whole.1) as usize);
     // (one band makes the whole picture; a band on another core that meets it meanwhile paints its own part)
-    let keep = key.is_some() && whole_px * 4 <= kept(|c| c.max) / 3 && whole_px <= MAX_LAYER_PX && {
+    let keep = key.is_some() && whole_px * 4 <= kept(|c| c.max) / 3 && whole_px <= max_layer_px() && {
         let k = key.unwrap_or(0);
         kept(|c| {
             if c.making.contains(&k) {
@@ -800,7 +809,7 @@ pub(super) fn paint_isolated(t: &mut Target, clip: Clip, inner: &[Item], layer: 
         (r.0.div_euclid(8) * 8, r.1.div_euclid(8) * 8, (r.2 + 7).div_euclid(8) * 8, (r.3 + 7).div_euclid(8) * 8)
     };
     let (rw, rh) = ((r.2 - r.0) as usize, (r.3 - r.1) as usize);
-    let made = if rw * rh > MAX_LAYER_PX { None } else { make_picture(inner, layer, r, doc, images, ui, pin) };
+    let made = if rw * rh > max_layer_px() { None } else { make_picture(inner, layer, r, doc, images, ui, pin) };
     let Some(img) = made else {
         if keep {
             done_making(key);
@@ -934,7 +943,7 @@ pub(super) fn backdrop(t: &mut Target, clip: Clip, before: &[Item], layer: &Laye
     let g = |v: i32, o: i32, up: bool| if up { (v - o + 7).div_euclid(8) * 8 + o } else { (v - o).div_euclid(8) * 8 + o };
     let need = (g(d.0 - sp.0, ox, false), g(d.1 - sp.1, oy, false), g(d.2 + sp.2, ox, true), g(d.3 + sp.3, oy, true));
     let (rw, rh) = ((need.2 - need.0) as usize, (need.3 - need.1) as usize);
-    if rw * rh > MAX_LAYER_PX {
+    if rw * rh > max_layer_px() {
         return;
     }
     let canvas = CANVAS.load(Ordering::Relaxed);

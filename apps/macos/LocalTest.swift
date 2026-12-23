@@ -43,6 +43,9 @@
       tab.refresh()
       await eventually("reload") { !tab.loading }
       check(canvas.color(20, 60) == [250, 10, 20], "pictures after Reload")
+      check(
+        canvas.page?.width == Int(canvas.pageSize.width * tab.window.backingScaleFactor),
+        "one bitmap pixel per screen pixel")
       print("Parallel loading, sheet order, Back from memory and Reload passed")
 
       // Stop the renderer behind a scrolled page which has history on both sides.
@@ -84,7 +87,7 @@
     /// Page colour at a view point, as red, green, blue.
     func color(_ x: Int, _ y: Int) -> [Int] {
       guard let page, let data = page.dataProvider?.data as Data? else { return [] }
-      let k = page.width / max(1, Int(bounds.width))
+      let k = page.width / Int(pageSize.width)
       let i = y * k * page.bytesPerRow + x * k * 4
       guard i + 3 < data.count else { return [] }
       return [Int(data[i + 2]), Int(data[i + 1]), Int(data[i])]

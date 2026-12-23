@@ -7,6 +7,8 @@ final class Canvas: NSView {
   }
   weak var tab: Tab?
   private(set) var page: CGImage?
+  /// Size of the page on screen in CSS pixels. The bitmap is larger on dense displays.
+  private(set) var pageSize = NSSize(width: 1, height: 1)
   private(set) var hits: [Hit] = []
   private(set) var highlights: [NSRect] = []
   private(set) var selected = false
@@ -29,9 +31,10 @@ final class Canvas: NSView {
     needsDisplay = true
   }
 
-  func update(_ info: Fields, image: CGImage? = nil) {
+  func update(_ info: Fields, image: CGImage? = nil, size: NSSize = .zero) {
     if let image {
       page = image
+      pageSize = size
       scroll = info["scroll"] as? Int ?? 0
       hits = (info["hits"] as? [[Any]] ?? []).compactMap { row in
         guard row.count == 5, let x = row[0] as? Int, let y = row[1] as? Int,
@@ -55,18 +58,18 @@ final class Canvas: NSView {
   // The software renderer is top-down and may have limited either dimension.
   // Use the image that is actually displayed, including during live resize.
   func viewRect(_ r: NSRect) -> NSRect {
-    guard let page else { return .zero }
-    let sx = bounds.width / CGFloat(page.width)
-    let sy = bounds.height / CGFloat(page.height)
+    guard page != nil else { return .zero }
+    let sx = bounds.width / pageSize.width
+    let sy = bounds.height / pageSize.height
     return NSRect(
       x: r.minX * sx, y: bounds.height - r.maxY * sy, width: r.width * sx, height: r.height * sy)
   }
   private func point(_ event: NSEvent) -> NSPoint {
     let p = convert(event.locationInWindow, from: nil)
-    guard let page else { return .zero }
+    guard page != nil else { return .zero }
     return NSPoint(
-      x: p.x * CGFloat(page.width) / max(1, bounds.width),
-      y: (bounds.height - p.y) * CGFloat(page.height) / max(1, bounds.height))
+      x: p.x * pageSize.width / max(1, bounds.width),
+      y: (bounds.height - p.y) * pageSize.height / max(1, bounds.height))
   }
   override func draw(_ dirtyRect: NSRect) {
     // Invalidation may extend outside the page. Keep the toolbar visible.
@@ -75,6 +78,11 @@ final class Canvas: NSView {
     if let page { NSGraphicsContext.current?.cgContext.draw(page, in: bounds) }
     NSColor.selectedTextBackgroundColor.withAlphaComponent(0.56).setFill()
     for rect in highlights { viewRect(rect).intersection(bounds).fill() }
+  }
+  // Moved to a display with another density: paint again for it.
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    if page != nil { tab?.command("draw") }
   }
   override func resetCursorRects() {
     for hit in hits {
@@ -143,7 +151,7 @@ final class Canvas: NSView {
       while let self, let p = self.lastPointer, !Task.isCancelled {
         self.lastPointer = nil
         self.extend(to: p)
-        let height = CGFloat(self.page?.height ?? 1)
+        let height = self.pageSize.height
         if p.y < 0 || p.y > height {
           self.tab?.wheel(p.y < 0 ? max(-40, p.y) : min(40, p.y - height))
           self.lastPointer = p

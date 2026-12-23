@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 use webly_browser::{address_of, bundled, web_search_url, History, Page, ABOUT, HOME};
 
+/// The host accepts frames up to this size.
+const MAX_FRAME: usize = 128 << 20;
+
 fn receive(input: &mut impl Read, limit: usize) -> io::Result<Vec<u8>> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
@@ -34,6 +37,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
         let u = q["url"].as_str().unwrap_or("");
         let w = q["w"].as_u64().unwrap_or(1).clamp(1, 4096) as usize;
         let h = q["h"].as_u64().unwrap_or(1).clamp(1, 4096) as usize;
+        // Device pixels per CSS pixel. Fall back to one when a frame would be too large.
+        let scale = q["scale"].as_u64().unwrap_or(1).clamp(1, 3) as usize;
+        let scale = if w * h * scale * scale * 4 <= MAX_FRAME { scale } else { 1 };
         let mut reply = json!({});
         let mut paint = false;
         let mut reflow = false;
@@ -191,8 +197,12 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             reply["forward"] = json!(history.relative(1).is_some());
             reply["scroll"] = json!(page.scroll);
             if op == "draw" && q["icons"] == true {
-                reply["icons"] = json!(page.inline_icons());
+                let k = scale as i32;
+                let icons = page.inline_icons().into_iter();
+                reply["icons"] = json!(icons.map(|(u, w, h)| (u, w * k, h * k)).collect::<Vec<_>>());
             }
+            page.set_scale(scale);
+            reply["scale"] = json!(scale);
             payload = page.paint();
         }
         if paint || selection_changed {

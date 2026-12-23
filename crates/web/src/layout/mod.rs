@@ -13,6 +13,7 @@ pub mod intrinsic;
 pub mod multicol;
 pub mod paint;
 pub mod reuse;
+pub mod scale;
 pub mod unsupported;
 pub mod table;
 

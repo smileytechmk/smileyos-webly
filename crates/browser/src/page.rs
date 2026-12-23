@@ -18,6 +18,8 @@ use smiley_web::{
 struct Frame {
     styles: Styles,
     layout: LayoutResult,
+    /// The display list at the screen's density, made when it is first painted.
+    dense: Option<LayoutResult>,
 }
 /// What host resources that arrived since the last layout can affect.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +37,7 @@ pub struct Page {
     sheets: BTreeMap<String, String>,
     images: Images,
     stale: Stale,
+    scale: i32,
     pub scroll: i32,
 }
 fn context(frame: &Frame, env: MediaEnv, scroll: i32) -> PageCtx<'_> {
@@ -97,6 +100,7 @@ impl Page {
             sheets,
             script: None,
             stale: Stale::No,
+            scale: 1,
             scroll: 0,
         }
     }
@@ -230,6 +234,7 @@ impl Page {
                     &self.images,
                     Some(&self.frame.layout),
                 );
+                self.frame.dense = None;
                 self.stale = Stale::No;
                 self.scroll_by(0);
             }
@@ -353,6 +358,7 @@ impl Page {
         self.scroll_by(0);
     }
     pub fn search(&mut self, q: &str, index: usize) -> usize {
+        self.frame.dense = None;
         let items = &mut self.frame.layout.list.items;
         find::strip_marks(items);
         let Some(needle) = find::find_needle(q) else {
@@ -367,8 +373,24 @@ impl Page {
         }
         hits.len()
     }
+    /// Device pixels per CSS pixel in `paint`. Everything else stays in CSS pixels.
+    pub fn set_scale(&mut self, scale: usize) {
+        let scale = scale.clamp(1, 4) as i32;
+        if self.scale != scale {
+            self.scale = scale;
+            self.frame.dense = None;
+            render::set_layer_max((4 << 20) * (scale * scale) as usize);
+        }
+    }
     pub fn paint(&mut self) -> Vec<u8> {
-        let (w, h) = (self.env.width as usize, self.env.height as usize);
+        let k = self.scale;
+        if k > 1 && self.frame.dense.is_none() {
+            self.frame.dense = Some(layout::scale::for_paint(&self.frame.layout, k));
+        }
+        let (w, h) = (
+            self.env.width as usize * k as usize,
+            self.env.height as usize * k as usize,
+        );
         let mut pixels = vec![255; w * h * 4];
         let mut t = Target {
             buf: &mut pixels,
@@ -379,13 +401,13 @@ impl Page {
             oy: 0,
         };
         render::render_page(
-            &self.frame.layout,
+            self.frame.dense.as_ref().unwrap_or(&self.frame.layout),
             &self.doc,
             &mut t,
             &mut self.images,
             &UiState::default(),
             0,
-            self.scroll,
+            self.scroll * k,
         );
         pixels
     }
@@ -458,7 +480,11 @@ fn compute(
     if let Some(s) = script {
         s.set_rules(Arc::new(idx), env)
     }
-    Frame { styles, layout }
+    Frame {
+        styles,
+        layout,
+        dense: None,
+    }
 }
 struct Images {
     base: String,
@@ -601,4 +627,56 @@ fn incremental_updates_match_full_layout() {
         assert_eq!(page.frame.layout.height, whole.frame.layout.height, "step {n}");
         assert!(page.paint() == whole.paint(), "step {n}");
     }
+}
+
+/// Every kind of box painted at twice the density and averaged back must look like the page at
+/// normal density: nothing may move, change size or lose its colour.
+#[test]
+#[ignore = "uses the software host and local fonts"]
+fn dense_paint_keeps_geometry() {
+    webly_software::install_system().unwrap();
+    let html = "<style>body{margin:8px;font:15px/1.4 Arial} .b{width:90px;height:40px;display:inline-block;margin:6px}</style>\
+        <h1>Dense <u>text</u></h1><p style='letter-spacing:2px'>spaced <s>struck</s> <i>italic</i> <b>bold</b></p>\
+        <div class=b style='background:#a24;border-radius:12px'></div>\
+        <div class=b style='background:linear-gradient(135deg,red,blue)'></div>\
+        <div class=b style='background:radial-gradient(circle at 20% 40%,#fff,#083)'></div>\
+        <div class=b style='background:conic-gradient(from 30deg,#f80,#08f)'></div>\
+        <div class=b style='background:#fff;box-shadow:3px 4px 9px #0009'></div>\
+        <div class=b style='border:3px dashed #28a;border-radius:8px'></div>\
+        <div class=b style='border:4px double #28a;border-radius:20px 4px'></div>\
+        <div class=b style='background:#2a6;opacity:.5;transform:rotate(12deg)'></div>\
+        <div class=b style='background:#62a;filter:blur(3px)'></div>\
+        <div class=b style='background:#c60;clip-path:polygon(0 0,100% 50%,0 100%)'></div>\
+        <div class=b style='overflow:hidden;border-radius:16px 30px'><img src=a.png width=90 height=40></div>\
+        <p><input value=field> <input type=checkbox checked> <input type=radio checked> <select><option>Pick</select>\
+        <input type=range> <progress value=.4></progress> <input type=submit value=Send></p><ul><li>one<li>two</ul>\
+        <div style='position:fixed;right:10px;top:10px;width:50px;height:30px;background:#135'></div>\
+        <div style='height:900px'></div>";
+    let mut page = Page::new("https://example.org/", html, 520, 480);
+    page.add_rgba("https://example.org/a.png".into(), 2, 2, [200, 60, 20, 255].repeat(4));
+    page.update();
+    for scroll in [0, 57] {
+        page.scroll_by(scroll);
+        page.set_scale(1);
+        let one = page.paint();
+        page.set_scale(2);
+        let two = page.paint();
+        assert_eq!(two.len(), one.len() * 4);
+        // Compare the average colour of 8 x 8 blocks: edges are finer, but everything stays put.
+        for (by, bx) in (0..60).flat_map(|y| (0..65).map(move |x| (y, x))) {
+            for c in 0..3 {
+                let mean = |buf: &[u8], k: usize| -> i32 {
+                    let n = 8 * k;
+                    let sum: u32 = (0..n * n)
+                        .map(|i| buf[((by * n + i / n) * 520 * k + bx * n + i % n) * 4 + c] as u32)
+                        .sum();
+                    (sum / (n * n) as u32) as i32
+                };
+                let (a, b) = (mean(&one, 1), mean(&two, 2));
+                assert!((a - b).abs() <= 40, "scroll {scroll} block {bx},{by}: {a} and {b}");
+            }
+        }
+    }
+    // Hit testing and positions stay in CSS pixels.
+    assert_eq!((page.scroll, page.env.width), (57, 520.));
 }

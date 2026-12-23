@@ -27,12 +27,17 @@ final class Renderer: @unchecked Sendable {
   func stop() { if process.isRunning { process.terminate() } }
   deinit { stop() }
   private func read(_ n: Int) throws -> Data {
-    var data = Data()
-    while data.count < n {
-      guard let part = try output.fileHandleForReading.read(upToCount: n - data.count),
-        !part.isEmpty
-      else { throw CocoaError(.fileReadCorruptFile) }
-      data.append(part)
+    // Straight into one buffer: frames for dense screens are tens of megabytes.
+    var data = Data(count: n)
+    let pipe = output.fileHandleForReading.fileDescriptor
+    try data.withUnsafeMutableBytes { buffer in
+      var done = 0
+      while done < n {
+        let got = Darwin.read(pipe, buffer.baseAddress! + done, n - done)
+        if got < 0 && errno == EINTR { continue }
+        guard got > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        done += got
+      }
     }
     return data
   }
@@ -73,7 +78,7 @@ final class Renderer: @unchecked Sendable {
             else {
               throw CocoaError(.fileReadCorruptFile)
             }
-            continuation.resume(returning: Reply(info: info, payload: try frame(64 << 20)))
+            continuation.resume(returning: Reply(info: info, payload: try frame(128 << 20)))
           } catch {
             // The pipes are out of step after any failure here, even if the process survived.
             stop()
