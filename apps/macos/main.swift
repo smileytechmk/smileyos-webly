@@ -12,7 +12,7 @@ let home = "webly://home/"
   let refine = NSSearchField()
   private var pageTop: NSLayoutConstraint!
   private(set) var worker: Renderer?
-  private var savedHistory: Data?  // from the last load, for a renderer that has to be replaced
+  private var visited = History()
   private var lastStop: (url: String, time: Date)?
   /// The page is the answer to a sent form. It is never asked for again without the reader.
   private var answersForm = false
@@ -271,8 +271,13 @@ let home = "webly://home/"
     window.makeFirstResponder(address)
     address.selectText(nil)
   }
-  @objc func previous() { if back.isEnabled { command("relative", ["by": -1]) } }
-  @objc func next() { if forward.isEnabled { command("relative", ["by": 1]) } }
+  @objc func previous() { step(-1) }
+  @objc func next() { step(1) }
+  private func step(_ by: Int) {
+    // Pictures may still be on their way. Only a page that has not arrived yet is waited for.
+    guard ready || !loading, let entry = visited[by] else { return }
+    navigate(entry.url, by: by, answersForm: entry.posted)
+  }
   @objc func start() { navigate(home) }
   @objc func refresh() {
     navigate(current.isEmpty ? home : current, by: 0, answersForm: answersForm)
@@ -319,9 +324,10 @@ let home = "webly://home/"
     command("scroll", ["by": delta])
   }
   @MainActor func send(
-    _ op: String, _ params: Fields = [:], _ data: Data = Data(), _ generation: Int
+    _ op: String, _ params: Fields = [:], _ data: Data = Data(), _ generation: Int,
+    to next: Renderer? = nil
   ) async throws -> Fields {
-    guard serial == generation, let worker else { throw CancellationError() }
+    guard serial == generation, let worker = next ?? worker else { throw CancellationError() }
     let (w, h) = size
     let density = Int(window.backingScaleFactor.rounded())
     var q: Fields = ["op": op, "w": w, "h": h, "scale": density]
@@ -354,26 +360,23 @@ let home = "webly://home/"
       canvas.update(r.info, image: image, size: NSSize(width: w, height: h))
       let title = r.info["title"] as? String ?? ""
       window.title = title.isEmpty ? "Webly" : title
-      back.isEnabled = r.info["back"] as? Bool ?? false
-      forward.isEnabled = r.info["forward"] as? Bool ?? false
     } else if r.info["selected"] != nil {
       canvas.update(r.info)
     }
     return r.info
   }
   func command(_ op: String, _ args: Fields = [:], _ data: Data = Data()) {
-    guard ready, browserPage.isHidden || op == "relative" else { return }
+    guard ready, browserPage.isHidden else { return }
     let gen = serial
     Task { @MainActor in
       do {
         let info = try await send(op, args, data, gen)
-        // Only a click, a key or the history buttons may leave the page.
-        let leaves = ["click", "edit", "relative"].contains(op)
+        // Only a click or a key may leave the page.
+        let leaves = ["click", "edit"].contains(op)
         if leaves, let url = info["submit"] as? String, let form = info["form"] as? Data {
           navigate(url, form: form)
         } else if leaves, let url = info["next"] as? String {
-          navigate(
-            url, by: args["by"] as? Int, answersForm: info["posted"] as? Bool ?? false)
+          navigate(url)
         }
         if let message = info["message"] as? String { status.stringValue = message }
         if info["leave"] as? Bool == true {
@@ -453,15 +456,13 @@ let home = "webly://home/"
       defer { if gen == serial { loading = false } }
       do {
         try Task.checkCancellation()
-        if worker?.isRunning != true {
-          worker = try Renderer()
-          if let savedHistory {
-            _ = try await send("restore", ["scroll": canvas.scroll], savedHistory, gen)
-          }
-        }
+        // Every page gets a renderer of its own, so that one site can neither see the next one nor
+        // change it. It starts up while the page downloads. The old page stays until then.
+        let renderer = try Renderer()
         var destination = url
         if typed {
-          let resolved = try await send("resolve", ["url": url], Data(), gen)
+          // Not by the renderer of the page before, which could send the reader elsewhere.
+          let resolved = try await send("resolve", ["url": url], Data(), gen, to: renderer)
           guard let address = resolved["next"] as? String else { throw URLError(.badURL) }
           destination = address
         }
@@ -511,11 +512,16 @@ let home = "webly://home/"
         let searchTerm = WebSearch.term(final)
         if searchTerm != nil { try WebSearch.checkResults(data) }
         searchBar(searchTerm)
-        var params: Fields = ["url": final, "posted": posted]
+        var params: Fields = ["url": final]
         if let unsupported { params["unsupported"] = unsupported }
-        if let by { params["by"] = by }
-        let info = try await send("load", params, data, gen)
-        savedHistory = try info["history"].map { try JSONSerialization.data(withJSONObject: $0) }
+        let left = canvas.scroll
+        if let by, let entry = visited[by] { params["scroll"] = by == 0 ? left : entry.scroll }
+        let info = try await send("load", params, data, gen, to: renderer)
+        worker?.stop()
+        worker = renderer
+        visited.commit(final, by: by, posted: posted, leaving: left)
+        back.isEnabled = visited[-1] != nil
+        forward.isEnabled = visited[1] != nil
         current = final
         self.answersForm = posted
         address.stringValue = final

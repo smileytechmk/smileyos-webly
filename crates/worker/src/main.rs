@@ -1,10 +1,10 @@
-//! Single-tab renderer over length-prefixed stdin/stdout. A host owns I/O and
+//! Renderer over length-prefixed stdin/stdout. A host owns I/O and
 //! supplies document bytes. Only built-in, immutable pages may execute scripts.
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 #[cfg(target_os = "macos")]
 mod sandbox;
-use webly_browser::{address_of, bundled, web_search_url, Action, History, Page, ABOUT, HOME};
+use webly_browser::{address_of, bundled, web_search_url, Action, Page, ABOUT, HOME};
 
 /// The host accepts frames up to this size.
 const MAX_FRAME: usize = 128 << 20;
@@ -46,13 +46,11 @@ fn answer(action: Action, reply: &mut Value) -> Vec<u8> {
     Vec::new()
 }
 fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
-    let mut history = History::default();
     let mut page = Page::new(HOME, "", 1, 1);
     let mut text = page.text_map();
     let mut viewport = (1, 1);
     let mut restore = None;
     let mut anchor: Option<String> = None;
-    let mut restored = false;
     loop {
         let q: Value = serde_json::from_slice(&receive(input, 65536)?)?;
         let op = q["op"].as_str().unwrap_or("");
@@ -78,29 +76,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 };
                 reply["next"] = json!(target);
             }
-            "relative" => {
-                let by = q["by"].as_i64().unwrap_or(0) as isize;
-                reply["next"] = json!(history.relative(by));
-                reply["posted"] = json!(history.posted(by));
-            }
-            // A new renderer takes over the history of one that stopped.
-            "restore" => {
-                let saved: Value = serde_json::from_slice(&body)?;
-                let entries = saved["entries"].as_array().into_iter().flatten();
-                let entries = entries
-                    .filter_map(|e| Some((e[0].as_str()?.into(), e[1].as_i64()? as i32, e[2] == true)))
-                    .collect();
-                history = History::restored(entries, saved["cursor"].as_u64().unwrap_or(0) as usize);
-                if let Some(y) = q["scroll"].as_i64() {
-                    history.save_scroll(y as i32);
-                }
-                restored = true;
-            }
             "load" => {
-                // The entry already has its position when no page has been shown yet.
-                if !std::mem::take(&mut restored) {
-                    history.save_scroll(page.scroll);
-                }
                 page = if let Some(html) = bundled(u) {
                     let mut p = Page::new(u, html, w, h);
                     p.run_trusted(|| 0.);
@@ -112,11 +88,8 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                     webly_browser::reading::adapt_html(&mut html, u, false, true);
                     Page::static_page(u, &html, w, h)
                 };
-                let delta = q["by"].as_i64().map(|n| n as isize);
-                history.commit_answer(u.into(), delta, q["posted"] == true);
-                restore = delta.map(|_| history.scroll());
-                let (entries, cursor) = history.snapshot(512 << 10);
-                reply["history"] = json!({"entries": entries, "cursor": cursor});
+                // Where the reader left this page. The host keeps the history of the tab.
+                restore = q["scroll"].as_i64().map(|y| y.clamp(0, i32::MAX as i64) as i32);
                 anchor = u
                     .split_once('#')
                     .map(|(_, fragment)| fragment)
@@ -239,8 +212,6 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
                 .field_state()
                 .map(|f| json!({"caret": f.caret, "selection": f.selection})));
             reply["title"] = json!(page.doc.title().chars().take(128).collect::<String>());
-            reply["back"] = json!(history.relative(-1).is_some());
-            reply["forward"] = json!(history.relative(1).is_some());
             reply["scroll"] = json!(page.scroll);
             if op == "draw" && q["icons"] == true {
                 let k = scale as i32;

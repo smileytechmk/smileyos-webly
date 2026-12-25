@@ -80,14 +80,10 @@ pub mod selection;
 pub use page::{Action, Page};
 
 use alloc::vec::Vec;
-/// An address, its scroll position, and whether the page answered a sent form. Such a page
-/// must never be asked for again without the reader: that could repeat an order.
-pub type Entry = (String, i32, bool);
-
 /// Apply only successful navigations. A failed request leaves the cursor untouched.
 #[derive(Default)]
 pub struct History {
-    entries: Vec<Entry>,
+    entries: Vec<(String, i32)>,
     cursor: usize,
 }
 impl History {
@@ -99,32 +95,6 @@ impl History {
             .get(self.cursor.checked_add_signed(delta)?)
             .map(|e| e.0.as_str())
     }
-    pub fn posted(&self, delta: isize) -> bool {
-        let i = self.cursor.checked_add_signed(delta);
-        i.and_then(|i| self.entries.get(i)).is_some_and(|e| e.2)
-    }
-    /// The newest entries within `limit` bytes of addresses around the current one, for a
-    /// host that has to start a new renderer.
-    pub fn snapshot(&self, limit: usize) -> (&[Entry], usize) {
-        let mut size = 0;
-        let mut fits = |e: &Entry| {
-            size += e.0.len() + 16;
-            size <= limit
-        };
-        let (mut a, mut b) = (self.cursor, self.cursor);
-        while b < self.entries.len() && fits(&self.entries[b]) {
-            b += 1;
-        }
-        while a > 0 && b > self.cursor && fits(&self.entries[a - 1]) {
-            a -= 1;
-        }
-        (&self.entries[a..b], self.cursor - a)
-    }
-    pub fn restored(mut entries: Vec<Entry>, cursor: usize) -> Self {
-        entries.truncate(256);
-        let cursor = cursor.min(entries.len().saturating_sub(1));
-        Self { entries, cursor }
-    }
     pub fn save_scroll(&mut self, scroll: i32) {
         if let Some(entry) = self.entries.get_mut(self.cursor) {
             entry.1 = scroll;
@@ -134,19 +104,15 @@ impl History {
         self.entries.get(self.cursor).map_or(0, |e| e.1)
     }
     pub fn commit(&mut self, url: String, delta: Option<isize>) {
-        self.commit_answer(url, delta, false)
-    }
-    pub fn commit_answer(&mut self, url: String, delta: Option<isize>, posted: bool) {
         if let Some(i) = delta
             .and_then(|n| self.cursor.checked_add_signed(n))
             .filter(|&i| i < self.entries.len())
         {
             self.entries[i].0 = url;
-            self.entries[i].2 = posted;
             self.cursor = i;
-        } else if self.current() != Some(&url) || self.posted(0) != posted {
+        } else if self.current() != Some(&url) {
             self.entries.truncate(self.cursor + 1);
-            self.entries.push((url, 0, posted));
+            self.entries.push((url, 0));
             if self.entries.len() > 256 {
                 self.entries.remove(0);
             }
@@ -165,22 +131,6 @@ fn navigation() {
     assert_eq!(h.relative(1), Some("c"));
     h.commit("d".into(), None);
     assert_eq!(h.relative(1), None);
-    h.commit("e".into(), None);
-    h.commit("d".into(), Some(-1));
-    h.save_scroll(70);
-    let (entries, cursor) = h.snapshot(4096);
-    let copy = History::restored(entries.to_vec(), cursor);
-    assert_eq!((copy.current(), copy.scroll()), (Some("d"), 70));
-    assert_eq!((copy.relative(-1), copy.relative(1)), (h.relative(-1), Some("e")));
-    // A tight limit keeps the current page and drops what is farthest away.
-    let (entries, cursor) = h.snapshot(20);
-    assert_eq!((entries.len(), entries[cursor].0.as_str()), (1, "d"));
-    // The answer to a form is an entry of its own, also at the form's own address.
-    h.commit_answer("d".into(), None, true);
-    assert_eq!((h.relative(-1), h.posted(0), h.posted(-1)), (Some("d"), true, false));
-    let (entries, cursor) = h.snapshot(4096);
-    assert!(History::restored(entries.to_vec(), cursor).posted(0));
-    assert!(History::restored(Vec::new(), 9).current().is_none());
     assert_eq!(address_of("example.org").unwrap(), "https://example.org");
     assert!(address_of("two words").is_none());
     assert!(address::self_test());

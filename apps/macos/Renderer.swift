@@ -17,12 +17,16 @@ final class Renderer: @unchecked Sendable {
   private let process = Process()
   var isRunning: Bool { process.isRunning }
   private let input = Pipe(), output = Pipe()
+  #if LOCAL_TEST
+    /// Everything this process was told, except for the pages themselves.
+    @MainActor private(set) var told: [String] = []
+  #endif
   /// The page renderer, or the picture decoder, which speaks the same way.
   init(_ program: String = "webly-worker") throws {
     process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent()
       .appendingPathComponent(program)
-    // Both confine themselves before they read anything (crates/worker/src/sandbox.rs). Do not hand them the
-    // folder or the variables Webly was started with either.
+    // Both confine themselves before they read anything (crates/worker/src/sandbox.rs).
+    // Do not hand them the folder or the variables Webly was started with either.
     process.currentDirectoryURL = URL(fileURLWithPath: "/")
     process.environment = ProcessInfo.processInfo.environment.filter { $0.key == "WEBLY_FONT" }
     process.standardInput = input
@@ -57,7 +61,10 @@ final class Renderer: @unchecked Sendable {
   @MainActor func request(
     _ q: Fields, _ body: Data = Data(), seconds: Double = 15
   ) async throws -> Reply {
-    try await withCheckedThrowingContinuation { continuation in
+    #if LOCAL_TEST
+      told.append(String(describing: q))
+    #endif
+    return try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
         do {
           let json = try JSONSerialization.data(withJSONObject: q)

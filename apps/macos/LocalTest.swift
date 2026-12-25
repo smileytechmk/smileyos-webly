@@ -77,6 +77,35 @@
       await loaded("Long")
       print("Crash recovery with history, position and no reload loop passed")
 
+      // One renderer for each page. It hears about no other page of the tab, and the one before
+      // has no say in what a typed address means.
+      let first = tab.worker!
+      let heard = first.told.count
+      check(first.isRunning && first.told.contains { $0.contains("/long") }, "renderer of a page")
+      check(!first.told.contains { $0.contains("/plain") || $0.contains("/loading") }, "no history")
+      tab.address.stringValue = base + "/plain"
+      tab.go()
+      await loaded("Plain")
+      let second = tab.worker!
+      check(second !== first && first.told.count == heard, "typed address stays with the app")
+      check(!second.told.contains { $0.contains("/long") }, "nothing about the page before")
+      await eventually("the old renderer ends") { !first.isRunning }
+      // A page that cannot be loaded leaves the one before in working order.
+      tab.navigate(base + "/missing")
+      await eventually("missing page") { !tab.loading }
+      check(tab.worker === second && second.isRunning && canvas.page != nil, "still there")
+      tab.previous()
+      await loaded("Long")
+      check(canvas.scroll == 700, "position after another renderer")
+      tab.next()
+      await loaded("Plain")
+      tab.navigate(base + "/loading?slow")
+      await eventually("page without its pictures") { tab.window.title == "Loading" }
+      check(tab.loading, "pictures on their way")
+      tab.previous()
+      await loaded("Plain")
+      print("A renderer for each page, without the history of the tab, passed")
+
       // Styles and pictures from another host, with trackers and redirects that must not be followed.
       await visit("/cdn", "CDN")
       check(canvas.color(5, 5) == [4, 90, 60], "style sheet from another host")
@@ -85,14 +114,14 @@
       print("Styles and pictures from another host passed")
 
       // Two pictures stop their decoder and one is damaged. The others and the page stay.
-      let renderer = tab.worker
       let before = Pictures.started
       await visit("/broken", "Broken")
       for y in [60, 140, 220] {
         check(canvas.color(20, y) == [250, 10, 20], "picture after a broken one at \(y)")
       }
       check(Pictures.started - before == 3, "a new decoder after each stop")
-      check(tab.worker === renderer, "the page keeps its renderer")
+      let loads = tab.worker?.told.filter { $0.contains("load") }.count
+      check(tab.worker?.isRunning == true && loads == 1, "the page keeps its renderer")
       print("Pictures that stop the decoder passed")
 
       // Type with real key events, choose, send with POST and with GET.

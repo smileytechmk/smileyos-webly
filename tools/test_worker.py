@@ -24,14 +24,14 @@ try:
         <link rel="stylesheet" href="css/main.css"><p>Unique word</p><img src="icon.png">
         <div style="height:2400px">Tall</div>'''
     info,first=cmd('load',html,url='https://example.org/')
-    assert info['title']=='Static' and info['back']
+    assert info['title']=='Static'
     assert [x['url'] for x in info['resources']]==['https://example.org/css/main.css','https://example.org/icon.png']
     cmd('css',b'body{background:#124951}',url=info['resources'][0]['url'])
     assert cmd('draw')[1]!=first
     assert cmd('find',url='unique')[0]['count']==1
     assert cmd('scroll',by=150)[0]['scroll']==150
-    assert cmd('relative',by=-1)[0]['next']==home
-    assert cmd('load',url=home,by=-1)[0]['forward']
+    assert cmd('load',html,url='https://example.org/',scroll=150)[0]['scroll']==150
+    assert cmd('load',url=home)[0]['scroll']==0
     # Resource collection must use the same URL as responsive layout.
     adaptive = b"""<picture><source media="(max-width:800px)" srcset="near.jpg, retina.jpg 2x">
         <img src="far.jpg" width="80" height="70"></picture>
@@ -128,9 +128,8 @@ try:
     assert jumped['scroll']>1000 and not jumped['selected'] and not jumped['next']
     cmd('load',url=home)
     assert not copied()
-    assert cmd('relative',by=-1)[0]['next']==address
-    restored,_=cmd('load',article.encode(),url=address,by=-1)
-    assert restored['scroll']==jumped['scroll'] and restored['forward']
+    restored,_=cmd('load',article.encode(),url=address,scroll=jumped['scroll'])
+    assert restored['scroll']==jumped['scroll']
     assert cmd('load', article.encode(), url=address+'#caf%C3%A9')[0]['scroll']==jumped['scroll']
     assert cmd('load', article.encode(), url=address, initialAnchor='café')[0]['scroll']==jumped['scroll']
     assert cmd('load', article.encode(), url=address+'#missing')[0]['scroll']==0
@@ -228,13 +227,7 @@ try:
     cmd('load',b'<body style="margin:0"><input type=password style="width:160px;height:30px">',url=address)
     info,_=cmd('click',x=16,y=16)
     assert 'Passwords' in info['message'] and not info['field'] and not edit('insert','x')['field']
-    # History knows which page answered a form, also in a new renderer.
-    cmd('load',b'<title>Answer</title>',url='https://example.org/send',posted=True)
-    info,_=cmd('load',b'<title>After</title>',url='https://example.org/after')
-    assert cmd('relative',by=-1)[0]=={'next':'https://example.org/send','posted':True}
-    cmd('restore',json.dumps(info['history']).encode())
-    assert cmd('relative',by=-1)[0]['posted'] and not cmd('relative',by=-2)[0]['posted']
-    info,_=cmd('load',url='https://example.org/send',unsupported='form',posted=True,by=-1)
+    info,_=cmd('load',url='https://example.org/send',unsupported='form')
     assert info['title'].startswith('Send the form again')
     print('Typing, choosing, form requests and refusals passed')
     # Styles and pictures may come from other hosts, trackers and the local network may not.
