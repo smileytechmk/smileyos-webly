@@ -220,10 +220,12 @@ final class StartPage: NSView {
   private func loadPictures() {
     let tiles = zip(results, cards).compactMap { link, card in link.thumbnail.map { ($0, card) } }
     thumbnails = Task { @MainActor in
+      let decoder = Pictures()
+      defer { decoder.close() }
       for (url, card) in tiles {
         if Task.isCancelled { return }
         guard let data = try? await Learning.thumbnail(url),
-          let image = await Network.preview(data), !Task.isCancelled
+          let image = await decoder.decode(data)?.cgImage, !Task.isCancelled
         else { continue }
         card.thumbnail = NSImage(cgImage: image, size: .zero)
       }

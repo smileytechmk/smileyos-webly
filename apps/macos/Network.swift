@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 
 func secure(_ u: URL) -> Bool {
   u.scheme?.lowercased() == "https" && u.host != nil && u.user == nil && u.password == nil
@@ -210,44 +208,5 @@ enum Network {
       }
       group.cancelAll()
     }
-  }
-  static func preview(_ data: Data) async -> CGImage? {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let im = CGImageSourceCreateThumbnailAtIndex(
-        source, 0,
-        [
-          kCGImageSourceCreateThumbnailFromImageAlways: true,
-          kCGImageSourceThumbnailMaxPixelSize: 1024,
-          kCGImageSourceCreateThumbnailWithTransform: true,
-        ] as CFDictionary)
-    else { return nil }
-    return im
-  }
-  static func image(_ data: Data) async -> (Int, Int, Data)? {
-    guard let im = await preview(data) else { return nil }
-    return rgba(im)
-  }
-  static func rgba(_ im: CGImage) -> (Int, Int, Data)? {
-    guard im.width <= 1024, im.height <= 1024 else { return nil }
-    let w = im.width
-    let h = im.height
-    var bytes = Data(count: w * h * 4)
-    let ok = bytes.withUnsafeMutableBytes { buf -> Bool in
-      guard
-        let c = CGContext(
-          data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-          space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-      else { return false }
-      c.draw(im, in: CGRect(x: 0, y: 0, width: w, height: h))
-      for i in stride(from: 0, to: buf.count, by: 4) {
-        let a = Int(buf[i + 3])
-        if a > 0 && a < 255 {
-          for k in 0...2 { buf[i + k] = UInt8(clamping: Int(buf[i + k]) * 255 / a) }
-        }
-      }
-      return true
-    }
-    return ok ? (w, h, bytes) : nil
   }
 }
