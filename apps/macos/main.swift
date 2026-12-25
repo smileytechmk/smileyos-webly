@@ -341,7 +341,7 @@ let home = "webly://home/"
     }
     if !r.payload.isEmpty {
       let k = r.info["scale"] as? Int ?? 1
-      guard r.payload.count == w * k * h * k * 4,
+      guard (1...3).contains(k), r.payload.count == w * k * h * k * 4,
         let provider = CGDataProvider(data: r.payload as CFData),
         let image = CGImage(
           width: w * k, height: h * k, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -367,9 +367,11 @@ let home = "webly://home/"
     Task { @MainActor in
       do {
         let info = try await send(op, args, data, gen)
-        if let url = info["submit"] as? String, let form = info["form"] as? Data {
+        // Only a click, a key or the history buttons may leave the page.
+        let leaves = ["click", "edit", "relative"].contains(op)
+        if leaves, let url = info["submit"] as? String, let form = info["form"] as? Data {
           navigate(url, form: form)
-        } else if let url = info["next"] as? String {
+        } else if leaves, let url = info["next"] as? String {
           navigate(
             url, by: args["by"] as? Int, answersForm: info["posted"] as? Bool ?? false)
         }
@@ -481,7 +483,9 @@ let home = "webly://home/"
         } else if answersForm {
           unsupported = "form"
         } else if let form {
-          guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
+          guard let u = URL(string: destination), mayContact(u, from: sender) else {
+            throw URLError(.unsupportedURL)
+          }
           do {
             let result = try await Network.post(u, form: form, from: sender)
             final = result.0.absoluteString
@@ -552,13 +556,14 @@ let home = "webly://home/"
         // Finish the cascade before resolving inline icon colours and dimensions.
         // The renderer sends cache keys here. They never reach the URL loader.
         let addresses = { (image: Bool) in
-          resources.filter { $0["image"] as? Bool == image }.compactMap { $0["url"] as? String }
+          resources.filter { $0["image"] as? Bool == image }.prefix(image ? 64 : 16)
+            .compactMap { $0["url"] as? String }
         }
         try await Network.parallel(
           addresses(false),
           { path -> Data? in
             // The renderer listed what this page may load. Redirects have to stay on the same host.
-            guard let sub = URL(string: path), secure(sub) else { return nil }
+            guard let sub = URL(string: path), mayContact(sub, from: u) else { return nil }
             return try? await Network.get(sub, origin: sub, kind: .stylesheet, cache: cache).1
           }
         ) { path, bytes in
@@ -589,7 +594,7 @@ let home = "webly://home/"
           pending = 0
         }
         let pictures = addresses(true).compactMap { path -> (String, URL, Bool)? in
-          guard let sub = URL(string: path), secure(sub) else { return nil }
+          guard let sub = URL(string: path), mayContact(sub, from: u) else { return nil }
           return (path, sub, Learning.wikipediaThumbnail(sub, from: u))
         }
         var first = true

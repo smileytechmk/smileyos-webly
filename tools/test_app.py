@@ -6,6 +6,7 @@ Builds a separate app in target/local-test which trusts this server. The normal 
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from confined import check_confined
 import os, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +139,19 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_port
     base = f'https://localhost:{server.server_port}'
-    code = subprocess.run([APP, '--local-test', base], timeout=90).returncode
+    app = subprocess.Popen([APP, '--local-test', base], env={**os.environ, 'WEBLY_TEST_SECRET': 'x'})
+    try:
+        for _ in range(200):
+            # A renderer that has painted the start page has long confined itself.
+            if hits['/loading'] or app.poll() is not None:
+                break
+            time.sleep(.05)
+        children = subprocess.run(['pgrep', '-P', str(app.pid)], capture_output=True, text=True).stdout.split()
+        assert len(children) == 1, f'one renderer for one tab: {children}'
+        check_confined(int(children[0]), started_by_app=True)
+        code = app.wait(timeout=90)
+    finally:
+        app.kill()
     assert code == 0, f'the app stopped with {code}'
     # First visit and Reload reach the server. Back does not, except for what must not be stored.
     assert hits['/loading'] == 2, hits

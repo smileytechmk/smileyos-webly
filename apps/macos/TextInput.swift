@@ -7,7 +7,8 @@ struct PageField {
   let selection: NSRange
   init?(_ info: Any?) {
     guard let info = info as? Fields, let c = info["caret"] as? [Int], c.count == 3,
-      let s = info["selection"] as? [Int], s.count == 2
+      let s = info["selection"] as? [Int], s.count == 2,
+      s.allSatisfy({ (0...8 << 20).contains($0) })
     else { return nil }
     caret = NSRect(x: c[0], y: c[1], width: 1, height: c[2])
     selection = NSRange(location: s[0], length: s[1])

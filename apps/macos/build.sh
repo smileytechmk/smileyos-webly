@@ -34,7 +34,8 @@ if [[ ${#flags[@]} -eq 0 ]] && LC_ALL=C grep -aFq -e "--local-test" "$bin/Webly"
   echo "Test code in the app" >&2
   exit 1
 fi
-codesign --force --sign - "$bin/webly-worker"
+# The hardened runtime also refuses code made or injected at run time.
+codesign --force --options runtime --sign - "$bin/webly-worker"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 echo "$app"

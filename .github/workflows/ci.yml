@@ -58,6 +58,8 @@ jobs:
       - run: python3 tools/notices.py --check
       - name: Build the app and renderer
         run: bash apps/macos/build.sh
+      - name: Try to break out of the renderer sandbox
+        run: cargo test --locked -p webly-worker
       - run: python3 tools/test_worker.py
       - run: python3 tools/test_pages.py
       - name: Fuzz the renderer with fixed seeds
