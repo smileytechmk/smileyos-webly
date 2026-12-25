@@ -553,6 +553,9 @@ let home = "webly://home/"
         guard let u = URL(string: final), secure(u), let resources = info["resources"] as? [Fields]
         else { return }
         var used = 0
+        // One process for each page: a picture cannot affect those of another site.
+        let decoder = Pictures()
+        defer { decoder.close() }
         // Finish the cascade before resolving inline icon colours and dimensions.
         // The renderer sends cache keys here. They never reach the URL loader.
         let addresses = { (image: Bool) in
@@ -581,11 +584,12 @@ let home = "webly://home/"
             try Task.checkCancellation()
             guard icon.count == 3, let key = icon[0] as? String,
               let width = icon[1] as? Int, let height = icon[2] as? Int,
-              let image = inlineArtwork(key, width: width, height: height),
-              let (w, h, rgba) = Network.rgba(image), used + rgba.count <= 24 << 20
+              let image = await decoder.icon(key, width: width, height: height),
+              used + image.rgba.count <= 24 << 20
             else { continue }
-            used += rgba.count
-            _ = try await send("image", ["url": key, "w": w, "h": h], rgba, gen)
+            used += image.rgba.count
+            _ = try await send(
+              "image", ["url": key, "w": image.width, "h": image.height], image.rgba, gen)
             pending += 1
           }
         }
@@ -600,19 +604,20 @@ let home = "webly://home/"
         var first = true
         try await Network.parallel(
           pictures,
-          { _, sub, thumbnail -> (Int, Int, Data)? in
+          { _, sub, thumbnail -> Picture? in
             let bytes =
               thumbnail
               ? try? await Learning.thumbnail(sub, cache: cache)
               : try? await Network.get(sub, origin: sub, kind: .image, cache: cache).1
             guard let bytes else { return nil }
-            return await Network.image(bytes)
+            return await decoder.decode(bytes)
           }
         ) { picture, decoded in
-          guard let (w, h, rgba) = decoded else { return true }
-          if used + rgba.count > 64 << 20 { return false }
-          used += rgba.count
-          _ = try await self.send("image", ["url": picture.0, "w": w, "h": h], rgba, gen)
+          guard let decoded else { return true }
+          if used + decoded.rgba.count > 64 << 20 { return false }
+          used += decoded.rgba.count
+          _ = try await self.send(
+            "image", ["url": picture.0, "w": decoded.width, "h": decoded.height], decoded.rgba, gen)
           pending += 1
           if first || pending == 4 {
             _ = try await self.send("draw", [:], Data(), gen)

@@ -84,6 +84,17 @@
       check(!tab.window.title.contains("�"), "charset")
       print("Styles and pictures from another host passed")
 
+      // Two pictures stop their decoder and one is damaged. The others and the page stay.
+      let renderer = tab.worker
+      let before = Pictures.started
+      await visit("/broken", "Broken")
+      for y in [60, 140, 220] {
+        check(canvas.color(20, y) == [250, 10, 20], "picture after a broken one at \(y)")
+      }
+      check(Pictures.started - before == 3, "a new decoder after each stop")
+      check(tab.worker === renderer, "the page keeps its renderer")
+      print("Pictures that stop the decoder passed")
+
       // Type with real key events, choose, send with POST and with GET.
       @MainActor func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = []) {
         canvas.keyDown(

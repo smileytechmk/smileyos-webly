@@ -35,6 +35,14 @@ def respond(path):
         head = ''.join(f'<link rel=stylesheet href=/s{i}.css>' for i in range(3))
         images = ''.join(f'<img src=/i{i}.png width=40 height=40>' for i in range(12))
         return *page('Loading', f'<div style="height:40px"></div><div>{images}</div>', head), 0, 'max-age=600'
+    if path == '/broken':
+        # This build stops the decoder at a picture that says "stop".
+        images = ''.join(f'<img src=/{n}.png width=40 height=40>' for n in ('stop1', 'ib1', 'junk', 'ib2', 'stop2', 'ib3'))
+        return *page('Broken', f'<style>body{{margin:0}}img{{display:block}}</style>{images}'), 0, 'no-store'
+    if path.startswith('/stop'):
+        return 'image/png', b'stop', 0, 'no-store'
+    if path == '/junk.png':
+        return 'image/png', png(40, 40, (1, 2, 3))[:60], 0, 'no-store'
     if path == '/plain':
         return *page('Plain', '<p>Plain page</p>'), 0, 'max-age=600'
     if path == '/long':

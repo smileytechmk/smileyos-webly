@@ -1,9 +1,9 @@
-import AppKit
+import Foundation
 
 // A small, local-only adapter for the static icon markup already produced by
 // Webly. Rebuild a geometry-only SVG before asking AppKit to rasterize it.
 // Never pass author XML, CSS, references or declarations through to AppKit.
-private final class IconGeometry: NSObject, XMLParserDelegate {
+final class IconGeometry: NSObject, XMLParserDelegate {
   private let shapes: Set<String> = [
     "g", "circle", "ellipse", "path", "polygon", "polyline", "line", "rect",
   ]
@@ -82,12 +82,4 @@ private final class IconGeometry: NSObject, XMLParserDelegate {
     result += "</\(name)>"
     depth -= 1
   }
-}
-
-@MainActor func inlineArtwork(_ key: String, width: Int, height: Int) -> CGImage? {
-  guard (1...512).contains(width), (1...512).contains(height),
-    let data = IconGeometry(width, height).decode(key), let image = NSImage(data: data)
-  else { return nil }
-  var rect = CGRect(x: 0, y: 0, width: width, height: height)
-  return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
 }

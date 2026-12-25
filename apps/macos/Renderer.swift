@@ -17,10 +17,11 @@ final class Renderer: @unchecked Sendable {
   private let process = Process()
   var isRunning: Bool { process.isRunning }
   private let input = Pipe(), output = Pipe()
-  init() throws {
+  /// The page renderer, or the picture decoder, which speaks the same way.
+  init(_ program: String = "webly-worker") throws {
     process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent()
-      .appendingPathComponent("webly-worker")
-    // It confines itself before it reads a page (crates/worker/src/sandbox.rs). Do not hand it the
+      .appendingPathComponent(program)
+    // Both confine themselves before they read anything (crates/worker/src/sandbox.rs). Do not hand them the
     // folder or the variables Webly was started with either.
     process.currentDirectoryURL = URL(fileURLWithPath: "/")
     process.environment = ProcessInfo.processInfo.environment.filter { $0.key == "WEBLY_FONT" }
@@ -53,7 +54,9 @@ final class Renderer: @unchecked Sendable {
     return try read(len)
   }
   /// On the main actor up to the queue, so that keys reach the page in the order they were typed.
-  @MainActor func request(_ q: Fields, _ body: Data = Data()) async throws -> Reply {
+  @MainActor func request(
+    _ q: Fields, _ body: Data = Data(), seconds: Double = 15
+  ) async throws -> Reply {
     try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
         do {
@@ -67,11 +70,12 @@ final class Renderer: @unchecked Sendable {
             {
               stop()
             }
+            if q["op"] as? String == "picture", body == Data("stop".utf8) { stop() }
           #endif
           guard process.isRunning else { throw RendererStopped() }
           // A pathological layout must not permanently block this tab's queue.
           let timeout = DispatchWorkItem { [weak self] in self?.stop() }
-          DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+          DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
           defer { timeout.cancel() }
           do {
             for d in [json, body] {

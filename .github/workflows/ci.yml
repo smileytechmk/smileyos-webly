@@ -62,6 +62,7 @@ jobs:
         run: cargo test --locked -p webly-worker
       - run: python3 tools/test_worker.py
       - run: python3 tools/test_pages.py
+      - run: python3 tools/test_pictures.py
       - name: Fuzz the renderer with fixed seeds
         run: |
           pids=()

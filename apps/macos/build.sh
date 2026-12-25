@@ -26,7 +26,8 @@ cp apps/macos/Webly.icns apps/macos/Artwork/*.png LICENSE THIRD_PARTY.md "$app/C
 cp -R notices "$app/Contents/Resources/"
 cp target/release/webly-worker "$bin/"
 xcrun swiftc -O -swift-version 5 ${flags[@]+"${flags[@]}"} -module-cache-path "$PWD/target/SwiftCache" apps/macos/*.swift -o "$bin/Webly"
-if LC_ALL=C grep -aFq -e "$HOME/" -e "$PWD/" "$bin/Webly" "$bin/webly-worker"; then
+xcrun swiftc -O -swift-version 5 -module-cache-path "$PWD/target/SwiftCache" apps/macos/pictures/*.swift -o "$bin/webly-pictures"
+if LC_ALL=C grep -aFq -e "$HOME/" -e "$PWD/" "$bin/Webly" "$bin/webly-worker" "$bin/webly-pictures"; then
   echo "Unexpected developer paths in the app" >&2
   exit 1
 fi
@@ -36,6 +37,7 @@ if [[ ${#flags[@]} -eq 0 ]] && LC_ALL=C grep -aFq -e "--local-test" "$bin/Webly"
 fi
 # The hardened runtime also refuses code made or injected at run time.
 codesign --force --options runtime --sign - "$bin/webly-worker"
+codesign --force --options runtime --sign - "$bin/webly-pictures"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 echo "$app"
