@@ -112,7 +112,8 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Page resource budget | Enforced | CSS loads first, then pictures, with up to six downloads at once. The host skips CSS that would exceed 4 MiB and stops adding pictures above 64 MiB combined CSS and decoded image bytes. |
 | Viewport and pixel density | Partial | Width and height each cap at 4,096 points. Text, shapes and controls are drawn at the display’s own density, up to 3×. A frame over 128 MB falls back to 1×. Pictures are still chosen at 1× density. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
-| Isolation and distribution | Preview only | Separate processes limit the impact of a crash. A stopped tab reloads once with its history and position. If the page stops again within a minute, Webly shows a message instead. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
+| Renderer sandbox | Partial | On macOS each tab’s renderer gives up file, network, program and system service access before it reads a page. It keeps its pipes to the app and one system font. The app also checks the addresses a renderer asks for. Limits: the app itself is not sandboxed and decodes downloaded pictures, one tab keeps its renderer when it moves between sites, and macOS system calls are not filtered further. Other hosts that run the worker have to confine it themselves. |
+| Isolation and distribution | Preview only | A stopped tab reloads once with its history and position. If the page stops again within a minute, Webly shows a message instead. The sandbox has had no independent security review. Local builds are ad hoc signed and unnotarized. |
 
 ## Standalone example and checks
 
@@ -124,12 +125,13 @@ cargo test --locked --workspace --all-features
 cargo build --locked --release -p smiley-js --example run
 bash crates/js/tests/run.sh
 cargo build --locked --release -p webly-worker
+cargo test --locked -p webly-worker
 python3 tools/test_worker.py
 python3 tools/test_pages.py
 python3 tools/fuzz_worker.py
 ```
 
-`test_pages.py` compares 30 original pages with approved pictures and needs a Mac’s Arial font. The fuzz check loads repeatable malformed documents and fails if the renderer crashes or hangs. It also types at random into forms. [CI](.github/workflows/ci.yml) runs these checks and builds the Mac app. The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
+`test_pages.py` compares 30 original pages with approved pictures and needs a Mac’s Arial font. The fuzz check loads repeatable malformed documents and fails if the renderer crashes or hangs. It also types at random into forms. On macOS, the `webly-worker` tests try to break out of the renderer sandbox, and `test_worker.py` asks macOS what the running renderer may do. [CI](.github/workflows/ci.yml) runs these checks and builds the Mac app. The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
 
 `python3 tools/test_app.py` builds a separate test app and drives it against an HTTPS server on your own Mac. It checks loading, caching and page behavior from download to painted pixels. Only that build in `target/local-test` accepts the test server’s certificate.
 

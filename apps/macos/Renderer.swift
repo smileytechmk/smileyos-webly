@@ -20,6 +20,10 @@ final class Renderer: @unchecked Sendable {
   init() throws {
     process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent()
       .appendingPathComponent("webly-worker")
+    // It confines itself before it reads a page (crates/worker/src/sandbox.rs). Do not hand it the
+    // folder or the variables Webly was started with either.
+    process.currentDirectoryURL = URL(fileURLWithPath: "/")
+    process.environment = ProcessInfo.processInfo.environment.filter { $0.key == "WEBLY_FONT" }
     process.standardInput = input
     process.standardOutput = output
     try process.run()

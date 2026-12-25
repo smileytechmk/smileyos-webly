@@ -1,6 +1,7 @@
 """Offline regression checks for an untrusted document and a trusted start page."""
 from pathlib import Path
-import subprocess,struct,json
+import subprocess,struct,json,sys
+from confined import check_confined
 proc = subprocess.Popen([Path(__file__).resolve().parent.parent/'target/release/webly-worker'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def read():
     n,=struct.unpack('<I',proc.stdout.read(4))
@@ -248,6 +249,7 @@ try:
     info,_=cmd('load','<meta charset=windows-1251><title>{}</title>'.format(text).encode('cp1251'),url=address)
     assert info['title']==text,info['title']
     print('Resource policy and page charset passed')
+    if sys.platform=='darwin': check_confined(proc.pid)
 finally:
     proc.stdin.close()
     proc.wait(timeout=5)

@@ -2,6 +2,8 @@
 //! supplies document bytes. Only built-in, immutable pages may execute scripts.
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
+#[cfg(target_os = "macos")]
+mod sandbox;
 use webly_browser::{address_of, bundled, web_search_url, Action, History, Page, ABOUT, HOME};
 
 /// The host accepts frames up to this size.
@@ -263,6 +265,9 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
 }
 fn main() -> io::Result<()> {
     webly_software::install_system().map_err(io::Error::other)?;
+    // Nothing from a page has been read yet. Without the sandbox there is no renderer.
+    #[cfg(target_os = "macos")]
+    sandbox::enter().map_err(io::Error::other)?;
     match run(&mut io::stdin().lock(), &mut io::stdout().lock()) {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
         r => r,

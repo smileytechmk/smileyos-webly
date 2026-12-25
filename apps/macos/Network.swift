@@ -5,6 +5,28 @@ import ImageIO
 func secure(_ u: URL) -> Bool {
   u.scheme?.lowercased() == "https" && u.host != nil && u.user == nil && u.password == nil
 }
+/// The same rule as is_local_host in crates/browser. The renderer applies it first, but a page may
+/// have taken the renderer over, so its word is not enough.
+func isLocalHost(_ host: String) -> Bool {
+  let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+  let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+  guard labels.count > 1, !h.contains(":"), let last = labels.last else { return true }
+  if last.first.map({ $0.isASCII && $0.isNumber }) ?? true {
+    let parts = labels.compactMap { UInt8($0) }
+    guard labels.count == 4, parts.count == 4 else { return true }
+    switch (parts[0], parts[1]) {
+    case (0, _), (10, _), (127, _), (169, 254), (192, 168), (100, 64..<128), (172, 16..<32):
+      return true
+    default: return parts[0] >= 224
+    }
+  }
+  return ["localhost", "local", "internal", "lan", "home", "arpa"].contains(last)
+}
+/// May a page make Webly contact this address by itself? Sites must not reach the local network.
+func mayContact(_ url: URL, from page: URL?) -> Bool {
+  guard secure(url), let host = url.host else { return false }
+  return !isLocalHost(host) || page?.host.map(isLocalHost) == true
+}
 func sameOrigin(_ a: URL, _ b: URL) -> Bool {
   secure(a) && secure(b) && a.host?.lowercased() == b.host?.lowercased()
     && (a.port ?? 443) == (b.port ?? 443)

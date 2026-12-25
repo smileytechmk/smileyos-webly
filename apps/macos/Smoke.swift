@@ -41,6 +41,27 @@ extension App {
       check(inlineArtwork(svgPrefix + shape + "</svg>", width: 20, height: 20) == nil,
         "reject active or external vector content")
     }
+    // The cases of resource_policy in crates/browser: both sides have to agree.
+    let site = URL(string: "https://news.example.org/story")!
+    let nas = URL(string: "https://localhost:8443/")!
+    for url in [
+      "https://news.example.org/a.css", "https://cdn.jsdelivr.net/npm/x.css", "https://8.8.8.8/x",
+      "https://172.32.0.1/x", "https://100.128.0.1/x",
+    ] {
+      check(mayContact(URL(string: url)!, from: site), "contact " + url)
+    }
+    for url in [
+      "http://cdn.example.org/a.css", "https://localhost/x", "https://printer/x",
+      "https://nas.local/x", "https://nas.local./x", "https://127.0.0.1:8443/x", "https://127.1/x",
+      "https://2130706433/x", "https://0x7f.0.0.1/x", "https://10.1.2.3/x", "https://192.168.1.1/x",
+      "https://172.16.0.9/x", "https://100.64.0.1/x", "https://169.254.1.1/x", "https://[::1]/x",
+      "https://[::ffff:127.0.0.1]/x", "https://1%327.0.0.1/x",
+    ] {
+      // An address that does not even parse is not contacted either.
+      check(URL(string: url).map { mayContact($0, from: site) } != true, "refuse " + url)
+    }
+    check(mayContact(URL(string: "https://127.0.0.1:8443/x")!, from: nas), "local page, local file")
+    check(PageField(["caret": [0, 0, 9], "selection": [Int.max, 1]]) == nil, "sane selection")
     NSApp.activate(ignoringOtherApps: true)
     tab.window.makeKeyAndOrderFront(nil)
     await eventually("Activate test window") { tab.window.isKeyWindow }
