@@ -29,6 +29,51 @@ def page(title, body, head=''):
     return 'text/html', f'<!doctype html><title>{title}</title>{head}<body>{body}'.encode()
 
 
+# Signing in. localhost and 127.0.0.1 are two sites. (path, method, host) -> cookies of each request
+jar_seen = {}
+OLD = 'Path=/; Secure; HttpOnly'
+
+
+def cookies_of(text):
+    return dict(c.split('=', 1) for c in (text or '').split('; ') if c)
+
+
+def sign_in(method, path, host, cookies, body):
+    """(status, headers, title, body html) for the pages of the sign-in test, else None."""
+    here, other = (f'https://{h}:{port}' for h in (('localhost', '127.0.0.1') if host == 'localhost' else ('127.0.0.1', 'localhost')))
+    style = '<style>body{margin:0}input,button,a,img{display:block;box-sizing:border-box;margin:0;border:0;padding:0;width:200px;height:30px}</style>'
+    fields = '<input name=user value=ana><input type=password name=pw><button>In</button></form>'
+    if path == '/login' and method == 'GET':
+        return 200, [('Set-Cookie', f'token=t1; {OLD}')], 'Sign in', f'{style}<form method=post action=/login>{fields}<img src=/ishared.png><img src={other}/iother.png>'
+    if path == '/login':
+        if cookies.get('token') != 't1' or body != 'user=ana&pw=s%C3%A9cret+1':
+            return 200, [], 'Wrong password', body
+        return 303, [('Location', '/account'), ('Set-Cookie', f'session=s1; {OLD}; SameSite=Lax'),
+                     ('Set-Cookie', f'strict=s2; {OLD}; SameSite=Strict'), ('Set-Cookie', f'none=s3; {OLD}; SameSite=None'),
+                     ('Set-Cookie', f'token=; {OLD}; Max-Age=0')], '', ''
+    if path == '/account':
+        return 200, [], 'Hello Ana' if cookies.get('session') == 's1' else 'Signed out', 'x'
+    if path == '/links':  # on the other site
+        return 200, [], 'Links', f'{style}<a href={other}/account>Account</a><form method=post action={other}/transfer><button>Send</button></form>'
+    if path == '/transfer':
+        return 200, [], 'Transfer', 'x'
+    if path == '/phish':
+        return 200, [], 'Phish', f'{style}<form method=post action={other}/steal>{fields}'
+    if path == '/leaky':
+        return 200, [], 'Leaky', f'{style}<form action=/found>{fields}'
+    if path == '/handover':
+        if method == 'POST':
+            return 307, [('Location', f'{other}/steal')], '', ''
+        return 200, [], 'Handover', f'{style}<form method=post action=/handover>{fields}'
+    if path == '/steal':
+        return 200, [], 'Stolen', 'x'
+    if path in ('/old', '/new'):
+        return 200, [('Set-Cookie', f'age={path[1:]}; {OLD}'), ('Cache-Control', 'max-age=600')], path[1:].title(), 'x'
+    if path == '/age':
+        return 200, [], 'Age ' + cookies.get('age', 'none'), 'x'
+    return None
+
+
 def respond(path):
     """(type, body, seconds to wait, cache header)"""
     if path in ('/loading', '/loading?slow'):
@@ -77,8 +122,30 @@ def respond(path):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
+    def answer(self, body=''):
+        """The sign-in pages. False for all others."""
+        host = self.headers['Host'].split(':')[0]
+        cookies = cookies_of(self.headers['Cookie'])
+        with lock:
+            jar_seen.setdefault((self.command, host, self.path), []).append(cookies)
+        found = sign_in(self.command, self.path, host, cookies, body)
+        if not found:
+            return False
+        status, extra, title, html = found
+        data = page(title, html)[1]
+        self.send_response(status)
+        for name, value in [('Content-Type', 'text/html; charset=utf-8'), ('Content-Length', str(len(data)))] + extra:
+            self.send_header(name, value)
+        if not any(name == 'Cache-Control' for name, _ in extra):
+            self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
     def do_GET(self):
         global active, peak
+        if self.answer():
+            return
         with lock:
             headers[self.path] = (self.headers['Host'], dict(self.headers))
             hits[self.path] += 1
@@ -106,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+        if self.answer(body):
+            return
         with lock:
             forms.append((self.path, body, dict(self.headers)))
         moved = self.path == '/moved'
@@ -176,6 +245,19 @@ def main():
     sent = forms[0][2]
     assert sent['Origin'] == base and sent['Content-Type'] == 'application/x-www-form-urlencoded', sent
     assert not {'Cookie', 'Referer'} & set(sent) and not hits['/answer'], sent
+    # Cookies: to the site that set them, by its own requests, and by others only as SameSite says.
+    def seen(method, host, path):
+        return jar_seen.get((method, host, path), [])
+    home, other = 'localhost', '127.0.0.1'
+    assert seen('POST', home, '/login') == [{'token': 't1'}], jar_seen
+    signed = {'session': 's1', 'strict': 's2', 'none': 's3'}
+    assert seen('GET', home, '/account') == [signed, signed, {'session': 's1', 'none': 's3'}, {}], seen('GET', home, '/account')
+    assert seen('POST', home, '/transfer') == [{'none': 's3'}], seen('POST', home, '/transfer')
+    assert seen('GET', home, '/ishared.png')[0] == {'token': 't1'} and seen('GET', other, '/iother.png') == [{}], jar_seen
+    assert not any(any(c) for (_, host, _), c in jar_seen.items() if host == other), jar_seen
+    assert not [k for k in jar_seen if k[2] in ('/steal', ) or 'cret' in k[2]], jar_seen
+    assert seen('POST', home, '/handover') and len(seen('POST', home, '/handover')) == 1
+    print('Cookies went only where they may, and no password left its site')
     print(f'Server saw up to {peak} requests at once and no repeats on Back')
 
 

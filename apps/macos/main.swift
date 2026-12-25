@@ -16,7 +16,8 @@ let home = "webly://home/"
   private var lastStop: (url: String, time: Date)?
   /// The page is the answer to a sent form. It is never asked for again without the reader.
   private var answersForm = false
-  private var current = "", serial = 0, scroll: CGFloat = 0
+  private(set) var current = ""
+  private var serial = 0, scroll: CGFloat = 0
   private var pending: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
   private var drawing = false, ready = false
@@ -32,7 +33,9 @@ let home = "webly://home/"
       }
     }
   }
-  @MainActor func show(after parent: NSWindow? = nil, at initial: String = home) {
+  @MainActor func show(
+    after parent: NSWindow? = nil, at initial: String = home, from page: URL? = nil
+  ) {
     window.isReleasedWhenClosed = false
     window.tabbingIdentifier = "Webly"
     window.tabbingMode = .preferred
@@ -195,7 +198,7 @@ let home = "webly://home/"
     if parent == nil && window.tabGroup?.isTabBarVisible != true { window.toggleTabBar(nil) }
     bindMenus()
     root.layoutSubtreeIfNeeded()
-    navigate(initial)
+    navigate(initial, from: page)
   }
   @objc func searchAgain() {
     let term = refine.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -216,7 +219,9 @@ let home = "webly://home/"
     pageTop.constant = term == nil ? 0 : 44
     window.contentView?.layoutSubtreeIfNeeded()
   }
+  func windowDidResignKey(_ notification: Notification) { canvas.guardKeys() }
   func windowDidBecomeKey(_ notification: Notification) {
+    canvas.guardKeys()
     bindMenus()
     refreshLibrary()
   }
@@ -234,6 +239,7 @@ let home = "webly://home/"
     pending?.cancel()
     resizeTask?.cancel()
     canvas.endGesture()
+    canvas.reset()
     startPage.cancelThumbnails()
     worker?.stop()
     worker = nil
@@ -374,9 +380,18 @@ let home = "webly://home/"
         // Only a click or a key may leave the page.
         let leaves = ["click", "edit"].contains(op)
         if leaves, let url = info["submit"] as? String, let form = info["form"] as? Data {
-          navigate(url, form: form)
+          let page = URL(string: current)
+          if info["secret"] as? Bool != false,
+            page.flatMap({ p in URL(string: url).map { Cookies.sameSite(p, $0) } }) != true
+          {
+            status.stringValue =
+              "This form sends your password to another site, "
+              + (URL(string: url)?.host ?? "unknown") + ". Nothing was sent."
+          } else {
+            navigate(url, form: form, from: page)
+          }
         } else if leaves, let url = info["next"] as? String {
-          navigate(url)
+          navigate(url, from: URL(string: current))
         }
         if let message = info["message"] as? String { status.stringValue = message }
         if info["leave"] as? Bool == true {
@@ -409,12 +424,13 @@ let home = "webly://home/"
   }
   /// Try a page again in a new renderer. If it stops there too, show a page that says so.
   private func recover(
-    _ url: String, by: Int?, typed: Bool = false, answersForm: Bool = false
+    _ url: String, by: Int?, typed: Bool = false, answersForm: Bool = false, from: URL? = nil
   ) {
     let again = lastStop.map { $0.url == url && $0.time.timeIntervalSinceNow > -60 } ?? false
     lastStop = (url, Date())
     navigate(
-      url, by: by, typed: typed, recovery: again ? .explain : .retry, answersForm: answersForm)
+      url, by: by, typed: typed, recovery: again ? .explain : .retry, answersForm: answersForm,
+      from: from)
   }
   func failure(_ error: Error) {
     drawing = false
@@ -431,9 +447,9 @@ let home = "webly://home/"
   enum Recovery { case none, retry, explain }
   func navigate(
     _ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false,
-    recovery: Recovery = .none, form: Data? = nil, answersForm: Bool = false
+    recovery: Recovery = .none, form: Data? = nil, answersForm: Bool = false,
+    from sender: URL? = nil
   ) {
-    let sender = URL(string: current)
     serial += 1
     pending?.cancel()
     let gen = serial
@@ -500,7 +516,7 @@ let home = "webly://home/"
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
           do {
-            let result = try await Network.get(u, cache: cache)
+            let result = try await Network.get(u, cache: cache, cookies: .page(from: sender))
             final = result.0.absoluteString
             data = result.1
           } catch let response as Network.UnsupportedDocument {
@@ -573,7 +589,10 @@ let home = "webly://home/"
           { path -> Data? in
             // The renderer listed what this page may load. Redirects have to stay on the same host.
             guard let sub = URL(string: path), mayContact(sub, from: u) else { return nil }
-            return try? await Network.get(sub, origin: sub, kind: .stylesheet, cache: cache).1
+            let cookies: Cookies.Scope = sub.host == u.host ? .page(from: u) : .none
+            return try? await Network.get(
+              sub, origin: sub, kind: .stylesheet, cache: cache, cookies: cookies
+            ).1
           }
         ) { path, bytes in
           // The renderer applies sheets in document order, whichever arrives first.
@@ -611,10 +630,14 @@ let home = "webly://home/"
         try await Network.parallel(
           pictures,
           { _, sub, thumbnail -> Picture? in
+            // Pictures of other hosts, also of the same owner, are asked for without cookies.
+            let cookies: Cookies.Scope = sub.host == u.host ? .page(from: u) : .none
             let bytes =
               thumbnail
               ? try? await Learning.thumbnail(sub, cache: cache)
-              : try? await Network.get(sub, origin: sub, kind: .image, cache: cache).1
+              : try? await Network.get(
+                sub, origin: sub, kind: .image, cache: cache, cookies: cookies
+              ).1
             guard let bytes else { return nil }
             return await decoder.decode(bytes)
           }
@@ -637,7 +660,8 @@ let home = "webly://home/"
         guard gen == serial else { return }
         if error is RendererStopped, recovery != .explain {
           // The site may have the form already: do not send it again.
-          recover(url, by: by, typed: typed, answersForm: answersForm || form != nil)
+          recover(
+            url, by: by, typed: typed, answersForm: answersForm || form != nil, from: sender)
         } else {
           failure(error)
         }
@@ -660,10 +684,16 @@ let home = "webly://home/"
   var visits = Visits()
   func updateLibraries() { for tab in tabs { tab.refreshLibrary() } }
   var commands: [NSMenuItem] = []
-  @MainActor func open(_ after: NSWindow? = nil, address: String = home) {
+  @MainActor func open(_ after: NSWindow? = nil, address: String = home, from page: URL? = nil) {
     let t = Tab()
     tabs.append(t)
-    t.show(after: after, at: address)
+    t.show(after: after, at: address, from: page)
+  }
+  @objc func clearCookies() {
+    Cookies.clear()
+    // Pages seen while signed in may still be in memory.
+    Network.session.configuration.urlCache?.removeAllCachedResponses()
+    for tab in tabs { tab.status.stringValue = "Cookies cleared. Reload to see pages signed out." }
   }
   @objc func newWindow() { open() }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -676,6 +706,10 @@ let home = "webly://home/"
       return m
     }
     let main = group("Webly")
+    main.addItem(
+      withTitle: "Clear Cookies and Sign Out", action: #selector(clearCookies), keyEquivalent: ""
+    ).target = self
+    main.addItem(.separator())
     main.addItem(
       withTitle: "Quit Webly", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let file = group("File")

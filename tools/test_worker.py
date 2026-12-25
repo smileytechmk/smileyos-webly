@@ -216,7 +216,7 @@ try:
     cmd('click',x=190,y=15)
     assert edit('enter')['next']=='https://example.org/send?who=Ana&mail=&note=&size=s&go=1&id=7'
     # What must not be sent.
-    for body,word in ((b'<input name=a><input type=password name=p><button>In</button>',b'sign in'),
+    for body,word in ((b'<input name=a><input type=password name=p value=x><button formmethod=get>In</button>',b'password'),
             (b'<input type=file required><button>In</button>',b'file'),
             (b'<button formaction="http://example.org/">In</button>',b'secure'),
             (b'<button formaction="https://192.168.1.1/">In</button>',b'local network'),
@@ -224,9 +224,36 @@ try:
         cmd('load',b'<body style="margin:0"><style>input{display:none}input[type=password],input[type=file]{display:inline-block;position:absolute;top:99px}button{display:block;width:90px;height:30px}</style><form method=post>'+body,url=address)
         info,sent=cmd('click',x=20,y=15)
         assert word.decode() in info.get('message','') and 'submit' not in info and not info['next'],(word,info)
-    cmd('load',b'<body style="margin:0"><input type=password style="width:160px;height:30px">',url=address)
-    info,_=cmd('click',x=16,y=16)
-    assert 'Passwords' in info['message'] and not info['field'] and not edit('insert','x')['field']
+    # A password is sent, but never shown, copied, found or measured.
+    login=b"""<body style="margin:0"><style>input,button{display:block;box-sizing:border-box;margin:0;border:0;padding:0;width:200px;height:30px;font:16px Arial}</style>
+        <form method=post action=/in><input name=who value=ana><input type=password name=pw maxlength=20><button>In</button></form>"""
+    cmd('load',login,url=address)
+    info,_=cmd('click',x=16,y=45)
+    assert info['field']['secret'] and 'not save' in info['message'],info
+    def pixels(secret):
+        cmd('load',login,url=address); cmd('click',x=16,y=45)
+        info,_=cmd('edit',secret.encode(),action='insert')
+        return info['field'],cmd('draw')[1]
+    wide,narrow=pixels('MMM WWW'),pixels('iii.\u00e9ll')
+    assert wide==narrow,'the letters must not show'
+    assert pixels('iii.ll')!=narrow,'the number of dots does'
+    pixels('hunter two')
+    info=edit('left',extend=True); assert info['field']['selection']==[9,1]
+    for keys in ('selectAll','wordLeft','up'):
+        info=edit(keys,extend=True); assert info['field']['selection'][0]==0,(keys,info['field'])
+        assert cmd('copy')[1]==b'',keys
+        edit('bottom')
+    assert edit('wordLeft')['field']['selection']==[0,0] and edit('down')['field']['selection']==[10,0]
+    assert cmd('find',url='hunter',index=0)[0]['count']==0
+    cmd('select',mode='all'); assert b'hunter' not in cmd('copy')[1]
+    cmd('click',x=16,y=45); cmd('click',x=199,y=45)
+    assert edit('right')['field']['selection']==[10,0]
+    info,body=cmd('click',x=16,y=75)
+    assert info['submit']=='https://example.org/in' and info['secret'] and body==b'who=ana&pw=hunter+two',(info,body)
+    cmd('click',x=199,y=45)
+    assert edit('enter')['submit'] and b'hunter' not in json.dumps(edit('enter')).encode()
+    cmd('load',login,url=address)
+    assert cmd('click',x=16,y=75)[0]['secret'] is False,'an empty password is no secret'
     info,_=cmd('load',url='https://example.org/send',unsupported='form')
     assert info['title'].startswith('Send the form again')
     print('Typing, choosing, form requests and refusals passed')
