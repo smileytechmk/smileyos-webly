@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 final class Canvas: NSView {
   struct Hit {
@@ -36,7 +37,26 @@ final class Canvas: NSView {
     highlights = []
     selected = false
     endGesture()
+    guardKeys()
     needsDisplay = true
+  }
+
+  /// While a password is typed, macOS keeps the keys from other programs.
+  private var guarding = false
+  func guardKeys() {
+    let wanted =
+      field?.secret == true && window?.isKeyWindow == true && window?.firstResponder === self
+    guard wanted != guarding else { return }
+    guarding = wanted
+    if wanted { EnableSecureEventInput() } else { DisableSecureEventInput() }
+  }
+  override func becomeFirstResponder() -> Bool {
+    defer { DispatchQueue.main.async { [weak self] in self?.guardKeys() } }
+    return super.becomeFirstResponder()
+  }
+  override func resignFirstResponder() -> Bool {
+    defer { DispatchQueue.main.async { [weak self] in self?.guardKeys() } }
+    return super.resignFirstResponder()
   }
 
   func update(_ info: Fields, image: CGImage? = nil, size: NSSize = .zero) {
@@ -49,6 +69,7 @@ final class Canvas: NSView {
         marked = nil
         inputContext?.discardMarkedText()
       }
+      guardKeys()
       hits = (info["hits"] as? [[Any]] ?? []).compactMap { row in
         guard row.count == 5, let x = row[0] as? Int, let y = row[1] as? Int,
           let w = row[2] as? Int, let h = row[3] as? Int
@@ -188,13 +209,19 @@ final class Canvas: NSView {
     }
     guard clicks == 1 else { return }
     if event.modifierFlags.contains(.command), let url = link(p) {
-      app.open(window, address: url)
+      app.open(window, address: url, from: URL(string: tab?.current ?? ""))
     } else {
       tab?.command("click", ["x": p.x, "y": p.y])
     }
   }
 
-  @objc func copy(_ sender: Any?) { tab?.command("copy") }
+  @objc func copy(_ sender: Any?) {
+    if field?.secret == true {
+      tab?.status.stringValue = "Passwords can’t be copied."
+    } else {
+      tab?.command("copy")
+    }
+  }
   override func selectAll(_ sender: Any?) {
     if field != nil { edit("selectAll") } else { tab?.command("select", ["mode": "all"]) }
   }
@@ -202,7 +229,9 @@ final class Canvas: NSView {
     if let url = sender.representedObject as? String { tab?.writeClipboard(url) }
   }
   @objc private func openLink(_ sender: NSMenuItem) {
-    if let url = sender.representedObject as? String { app.open(window, address: url) }
+    if let url = sender.representedObject as? String {
+      app.open(window, address: url, from: URL(string: tab?.current ?? ""))
+    }
   }
   override func menu(for event: NSEvent) -> NSMenu? {
     window?.makeFirstResponder(self)
@@ -222,7 +251,7 @@ final class Canvas: NSView {
       menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "v").target =
         self
     }
-    if selected || field?.selection.length ?? 0 > 0 {
+    if field?.secret != true, selected || field?.selection.length ?? 0 > 0 {
       menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "c").target = self
     }
     menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "a")

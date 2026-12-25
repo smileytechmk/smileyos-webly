@@ -18,7 +18,8 @@ const MOST: usize = 256 << 10;
 pub enum Action {
     None,
     Open(String),
-    Submit(Submission),
+    /// `secret`: a password is among the fields.
+    Submit { form: Submission, secret: bool },
     /// A list of choices to show at a place in the viewport: label and whether it can be chosen.
     Choose {
         items: Vec<(String, bool)>,
@@ -60,6 +61,8 @@ pub struct FieldState {
     pub caret: (i32, i32, i32),
     /// Selection as UTF-16 offset and length, as input methods count.
     pub selection: (usize, usize),
+    /// A password: the host keeps it out of the clipboard and away from other programs.
+    pub secret: bool,
 }
 
 fn value(doc: &Document, n: NodeId) -> String {
@@ -83,7 +86,27 @@ fn button_type(doc: &Document, n: NodeId) -> &'static str {
 }
 fn takes_text(doc: &Document, n: NodeId) -> bool {
     doc.is_tag(n, "textarea")
-        || doc.is_tag(n, "input") && input_kind(doc, n) == ReplacedKind::TextInput
+        || doc.is_tag(n, "input")
+            && matches!(input_kind(doc, n), ReplacedKind::TextInput | ReplacedKind::Password)
+}
+fn is_secret(doc: &Document, n: NodeId) -> bool {
+    doc.is_tag(n, "input") && input_kind(doc, n) == ReplacedKind::Password
+}
+/// The text as the field shows it, and `at` in it: a password is one dot for each character.
+fn shown_text(secret: bool, s: &str, at: usize) -> (String, usize) {
+    const DOT: char = '\u{2022}';
+    if !secret {
+        return (s.into(), at);
+    }
+    let before = s[..at].chars().count() * DOT.len_utf8();
+    (s.chars().map(|_| DOT).collect(), before)
+}
+/// The way back from a place in the shown text.
+fn from_shown(secret: bool, s: &str, at: usize) -> usize {
+    if !secret {
+        return at;
+    }
+    s.char_indices().nth(at / 3).map_or(s.len(), |(i, _)| i)
 }
 /// The control a click on `n` is for, directly or through its label.
 fn control_of(doc: &Document, n: NodeId) -> NodeId {
@@ -209,9 +232,14 @@ impl Page {
                     return Action::None;
                 };
                 // An unfocused field shows the start of its text.
-                let at = field::Field::new(item, &text, 0)
+                let secret = is_secret(&self.doc, c);
+                let (shown, _) = shown_text(secret, &text, 0);
+                let at = field::Field::new(item, &shown, 0)
                     .map_or(0, |f| f.index(x as i32 - left, y as i32 + scroll - top));
-                self.focus(c, at);
+                self.focus(c, from_shown(secret, &text, at));
+            }
+            if is_secret(&self.doc, c) {
+                return Action::Say("Webly does not save passwords. Check the address first.");
             }
             return Action::None;
         }
@@ -223,9 +251,6 @@ impl Page {
             "reset" => self.reset(c),
             "button" => Action::Say("This button needs scripts, which are not available yet."),
             _ => match input_kind(&self.doc, c) {
-                ReplacedKind::Password => Action::Say(
-                    "Passwords are not available yet: Webly does not sign in to websites.",
-                ),
                 ReplacedKind::File => Action::Say("File uploads are not available yet."),
                 _ => Action::Say("This kind of field is not available yet."),
             },
@@ -253,11 +278,14 @@ impl Page {
         let Item::Widget { x, y, .. } = item else {
             return None;
         };
-        let (cx, cy, h) = field::Field::new(item, &text, f.at)?.caret(f.at);
+        let secret = is_secret(&self.doc, f.node);
+        let (shown, at) = shown_text(secret, &text, f.at);
+        let (cx, cy, h) = field::Field::new(item, &shown, at)?.caret(at);
         let (a, b) = f.selection();
         Some(FieldState {
             caret: (x + cx, y + cy - scroll, h),
             selection: (utf16(&text[..a]), utf16(&text[a..b])),
+            secret,
         })
     }
     /// Boxes of the fields that take text, for the host's pointer.
@@ -281,9 +309,12 @@ impl Page {
         }
         out
     }
-    /// The selected text of the focused field, if there is any.
+    /// The selected text of the focused field, if there is any. Never of a password.
     pub fn field_selection(&self) -> Option<String> {
         let f = self.field.as_ref()?;
+        if is_secret(&self.doc, f.node) {
+            return Some(String::new());
+        }
         let (a, b) = f.selection();
         (a < b).then(|| value(&self.doc, f.node)[a..b].into())
     }
@@ -312,14 +343,17 @@ impl Page {
         let node = f.node;
         let s = value(&self.doc, node);
         let multi = self.doc.is_tag(node, "textarea");
+        let secret = is_secret(&self.doc, node);
         let mut say = Action::None;
         let marking = op == "mark";
         if !marking && op != "insert" {
             f.marked = None;
         }
         let motion = {
+            // Words and widths of a password stay private: the keys see one long word.
             let shown = self
                 .field_item(node)
+                .filter(|_| !secret)
                 .and_then(|(item, _)| field::Field::new(item, &s, f.at));
             let row = shown.as_ref().map_or((0, s.len()), |v| v.row(f.at));
             let (a, b) = f.selection();
@@ -330,6 +364,8 @@ impl Page {
                 "right" if close => b,
                 "left" | "deleteBack" => previous(&s, f.at),
                 "right" | "deleteForward" => next(&s, f.at),
+                "wordLeft" | "deleteWordBack" | "up" if secret => 0,
+                "wordRight" | "deleteWordForward" | "down" if secret => s.len(),
                 "wordLeft" | "deleteWordBack" => word(&s, f.at, false),
                 "wordRight" | "deleteWordForward" => word(&s, f.at, true),
                 "up" | "down" => shown.map_or(f.at, |v| v.vertical(f.at, op == "down")),
@@ -595,9 +631,7 @@ impl Page {
         }
         let fields = self.form_fields(form);
         let is = |n: NodeId, kind| doc.is_tag(n, "input") && input_kind(doc, n) == kind;
-        if fields.iter().any(|&n| is(n, ReplacedKind::Password) && self.shown(n)) {
-            return Action::Say("Webly does not sign in to websites yet. Nothing was sent.");
-        }
+        let secret = fields.iter().any(|&n| is_secret(doc, n) && !value(doc, n).is_empty());
         if doc.attr(form, "novalidate").is_none() && doc.attr(from, "formnovalidate").is_none() {
             if let Some(n) = fields.iter().copied().find(|&n| self.missing(n)) {
                 if is(n, ReplacedKind::File) {
@@ -620,6 +654,10 @@ impl Page {
         if !wurl::split(&s.url).scheme.eq_ignore_ascii_case("https") {
             return Action::Say("This form does not use a secure connection. Nothing was sent.");
         }
+        // Addresses end up in the history and in the logs of servers.
+        if secret && s.body.is_none() {
+            return Action::Say("This form would show your password in the address. Nothing was sent.");
+        }
         let host = wurl::host(&s.url);
         if interaction::is_local_host(host)
             && !interaction::is_local_host(wurl::host(&self.base))
@@ -629,6 +667,6 @@ impl Page {
         if s.url.len() > 32 << 10 || s.body.as_ref().is_some_and(|b| b.len() > 2 << 20) {
             return Action::Say("There is too much text for this form. Nothing was sent.");
         }
-        Action::Submit(s)
+        Action::Submit { form: s, secret }
     }
 }

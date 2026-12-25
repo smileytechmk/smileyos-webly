@@ -43,6 +43,14 @@ extension App {
       check(refused == nil, "reject active or external vector content")
     }
     decoder.close()
+    for (host, site) in [
+      "www.example.com": "example.com", "a.b.example.co.uk": "example.co.uk",
+      "me.github.io": "me.github.io", "x.me.github.io": "me.github.io", "shop.com.mk": "shop.com.mk",
+      "example.com": "example.com", "co.uk": "co.uk", "127.0.0.1": "127.0.0.1",
+      "10.0.0.1": "10.0.0.1", "localhost": "localhost", "::1": "::1",
+    ] {
+      check(Cookies.site(host) == site, "site of \(host): \(Cookies.site(host))")
+    }
     var past = History()
     check(past[0] == nil && past[-1] == nil, "empty history")
     for url in ["a", "b", "c"] { past.commit(url, by: nil, posted: false, leaving: 5) }

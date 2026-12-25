@@ -30,9 +30,10 @@ fn answer(action: Action, reply: &mut Value) -> Vec<u8> {
     match action {
         Action::None => {}
         Action::Open(url) => reply["next"] = json!(url),
-        Action::Submit(form) => match form.body {
+        Action::Submit { form, secret } => match form.body {
             Some(body) => {
                 reply["submit"] = json!(form.url);
+                reply["secret"] = json!(secret);
                 return body.into_bytes();
             }
             None => reply["next"] = json!(form.url),
@@ -210,7 +211,7 @@ fn run(input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
             reply["hits"] = Value::Array(hits);
             reply["field"] = json!(page
                 .field_state()
-                .map(|f| json!({"caret": f.caret, "selection": f.selection})));
+                .map(|f| json!({"caret": f.caret, "selection": f.selection, "secret": f.secret})));
             reply["title"] = json!(page.doc.title().chars().take(128).collect::<String>());
             reply["scroll"] = json!(page.scroll);
             if op == "draw" && q["icons"] == true {

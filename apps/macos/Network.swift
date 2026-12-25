@@ -39,14 +39,25 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
   private var failure: Error?
   private var posted = false
   private var continuation: CheckedContinuation<(URL, Data), Error>?
-  init(origin: URL?, kind: Network.Resource) {
+  private let cookies: Cookies.Scope
+  init(origin: URL?, kind: Network.Resource, cookies: Cookies.Scope) {
     self.origin = origin
     self.kind = kind
+    self.cookies = cookies
     limit = origin == nil ? 8 << 20 : 2 << 20
   }
   /// Did the last request, after any redirects, still carry the form?
   var answersForm: Bool { posted }
+  private func addCookies(_ request: URLRequest) -> URLRequest {
+    var request = request
+    let method = request.httpMethod ?? "GET"
+    // Also takes away what a request before a redirect carried.
+    let header = request.url.flatMap { Cookies.header(for: $0, method: method, cookies) }
+    request.setValue(header, forHTTPHeaderField: "Cookie")
+    return request
+  }
   func run(_ request: URLRequest) async throws -> (URL, Data) {
+    let request = addCookies(request)
     posted = request.httpMethod == "POST"
     let task = Network.session.dataTask(with: request)
     task.delegate = self
@@ -64,12 +75,40 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
+    Cookies.keep(response, cookies)
     guard let u = request.url, secure(u), origin.map({ sameOrigin($0, u) }) ?? true else {
       completionHandler(nil)
       return
     }
+    // The reader sent the form, and maybe a password, to one site only.
+    if request.httpMethod == "POST", response.url.map({ Cookies.sameSite($0, u) }) != true {
+      failure = Network.Refused.formPassedOn(u.host ?? "")
+      completionHandler(nil)
+      return
+    }
     posted = request.httpMethod == "POST"
-    completionHandler(request)
+    completionHandler(addCookies(request))
+  }
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse kept: CachedURLResponse,
+    completionHandler: @escaping (CachedURLResponse?) -> Void
+  ) {
+    // A page from memory must not bring back a cookie that has changed since.
+    guard let http = kept.response as? HTTPURLResponse, let url = http.url,
+      var fields = http.allHeaderFields as? [String: String],
+      let name = fields.keys.first(where: { $0.lowercased() == "set-cookie" })
+    else {
+      completionHandler(kept)
+      return
+    }
+    fields[name] = nil
+    let clean = HTTPURLResponse(
+      url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1", headerFields: fields)
+    completionHandler(
+      clean.map {
+        CachedURLResponse(
+          response: $0, data: kept.data, userInfo: kept.userInfo, storagePolicy: kept.storagePolicy)
+      })
   }
   private func check(_ response: URLResponse) throws {
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -102,6 +141,8 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     do {
+      if let failure { throw failure }
+      if let http = response as? HTTPURLResponse { Cookies.keep(http, cookies) }
       try check(response)
       completionHandler(.allow)
     } catch {
@@ -148,6 +189,7 @@ private final class Download: NSObject, URLSessionDataDelegate, @unchecked Senda
 enum Network {
   static let session: URLSession = {
     let c = URLSessionConfiguration.ephemeral
+    // Cookies.swift decides about cookies, not the session.
     c.httpShouldSetCookies = false
     c.httpCookieStorage = nil
     c.urlCredentialStorage = nil
@@ -161,10 +203,19 @@ enum Network {
     let url: URL
     let format: String
   }
+  enum Refused: LocalizedError {
+    case formPassedOn(String)
+    var errorDescription: String? {
+      switch self {
+      case .formPassedOn(let host):
+        return "The site wanted to pass your form on to \(host), which was not allowed."
+      }
+    }
+  }
   enum Resource { case document, stylesheet, image, search, thumbnail }
   static func get(
     _ url: URL, origin: URL? = nil, kind: Resource = .document,
-    cache: URLRequest.CachePolicy = .useProtocolCachePolicy
+    cache: URLRequest.CachePolicy = .useProtocolCachePolicy, cookies: Cookies.Scope = .none
   ) async throws -> (URL, Data) {
     guard secure(url), origin.map({ sameOrigin($0, url) }) ?? true else {
       throw URLError(.unsupportedURL)
@@ -173,7 +224,7 @@ enum Network {
     if kind == .search || kind == .thumbnail {
       request.setValue("Webly/0.1 (macOS developer preview)", forHTTPHeaderField: "User-Agent")
     }
-    return try await Download(origin: origin, kind: kind).run(request)
+    return try await Download(origin: origin, kind: kind, cookies: cookies).run(request)
   }
   /// Sends a form once. The last result says whether the page is the direct answer to it, and
   /// not one the site redirected to.
@@ -188,7 +239,7 @@ enum Network {
       let port = url.port.map { ":\($0)" } ?? ""
       request.setValue("https://" + host + port, forHTTPHeaderField: "Origin")
     }
-    let download = Download(origin: nil, kind: .document)
+    let download = Download(origin: nil, kind: .document, cookies: .page(from: page))
     let (final, data) = try await download.run(request)
     return (final, data, download.answersForm)
   }

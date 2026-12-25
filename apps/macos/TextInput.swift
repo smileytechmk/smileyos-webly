@@ -5,6 +5,8 @@ import AppKit
 struct PageField {
   let caret: NSRect
   let selection: NSRange
+  /// A password. It is not copied, and other programs do not get its keys.
+  let secret: Bool
   init?(_ info: Any?) {
     guard let info = info as? Fields, let c = info["caret"] as? [Int], c.count == 3,
       let s = info["selection"] as? [Int], s.count == 2,
@@ -12,6 +14,7 @@ struct PageField {
     else { return nil }
     caret = NSRect(x: c[0], y: c[1], width: 1, height: c[2])
     selection = NSRange(location: s[0], length: s[1])
+    secret = info["secret"] as? Bool ?? true
   }
 }
 
@@ -83,14 +86,15 @@ extension Canvas: @preconcurrency NSTextInputClient, NSMenuItemValidation {
     edit("insert", String(text.prefix(300_000)))
   }
   @objc func cut(_ sender: Any?) {
-    guard field?.selection.length ?? 0 > 0 else { return }
+    guard let field, field.selection.length > 0, !field.secret else { return }
     tab?.command("copy")
     edit("deleteBack")
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(paste(_:)): return field != nil
-    case #selector(cut(_:)): return field?.selection.length ?? 0 > 0
+    case #selector(cut(_:)): return field?.secret == false && field?.selection.length ?? 0 > 0
+    case #selector(copy(_:)): return field?.secret != true
     default: return true
     }
   }

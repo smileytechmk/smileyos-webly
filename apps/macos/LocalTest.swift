@@ -1,6 +1,7 @@
 // Compiled only by WEBLY_LOCAL_TEST=1 build.sh. Driven by tools/test_app.py, which owns the pages.
 #if LOCAL_TEST
   import AppKit
+  import Carbon.HIToolbox
 
   extension App {
     func localTest(_ base: String) async {
@@ -217,6 +218,65 @@
           "/found?who=" + String(repeating: "abcdefghij", count: 10) + "&note=&size=s&go=1"),
         "GET address, letters in order")
       print("Typing, input methods, clipboard, lists, POST, GET and no repeated form passed")
+
+      // Sign in with a password. 127.0.0.1 plays another site.
+      let other = base.replacingOccurrences(of: "localhost", with: "127.0.0.1")
+      @MainActor func password(_ text: String) async {
+        press(20, 45)
+        await eventually("password field") { canvas.field?.secret == true }
+        canvas.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        await eventually("password typed") {
+          canvas.field?.selection.location == text.utf16.count
+        }
+      }
+      await visit("/login", "Sign in")
+      await password("sécret 1")
+      check(!tab.window.isKeyWindow || IsSecureEventInputEnabled(), "keys are kept private")
+      tab.writeClipboard("before")
+      canvas.selectAll(nil)
+      await eventually("select password") { canvas.field?.selection.length == 8 }
+      canvas.copy(nil)
+      canvas.cut(nil)
+      try? await Task.sleep(nanoseconds: 100_000_000)
+      check(tab.readClipboard() == "before" && canvas.field?.selection.length == 8, "no copy")
+      key(36, "\r")
+      await loaded("Hello Ana")
+      check(!IsSecureEventInputEnabled(), "keys are free again")
+      check(tab.address.stringValue == base + "/account", "address after signing in")
+      tab.refresh()
+      await loaded("Hello Ana")
+      check(tab.worker?.told.contains { $0.contains("s1") } == false, "no cookie in a renderer")
+      tab.navigate(other + "/links")
+      await loaded("Links")
+      press(20, 15)
+      await loaded("Hello Ana")
+      tab.navigate(other + "/links")
+      await loaded("Links")
+      press(20, 45)
+      await loaded("Transfer")
+      // Passwords that would end up elsewhere.
+      await visit("/phish", "Phish")
+      await password("x1")
+      key(36, "\r")
+      await eventually("refuse another site") { tab.status.stringValue.contains("another site") }
+      await visit("/leaky", "Leaky")
+      await password("sécret 1")
+      key(36, "\r")
+      await eventually("refuse in address") { tab.status.stringValue.contains("in the address") }
+      await visit("/handover", "Handover")
+      await password("x1")
+      key(36, "\r")
+      await eventually("refuse a detour") { tab.status.stringValue.contains("pass your form on") }
+      // A page from memory does not bring its old cookie back.
+      await visit("/old", "Old")
+      await visit("/new", "New")
+      tab.previous()
+      await loaded("Old")
+      await visit("/age", "Age new")
+      app.clearCookies()
+      await visit("/account", "Signed out")
+      await visit("/age", "Age none")
+      print("Signing in, cookies and refused passwords passed")
 
       testClipboard?.releaseGlobally()
       print("LOCAL TEST PASSED")
