@@ -43,6 +43,16 @@ extension App {
       check(refused == nil, "reject active or external vector content")
     }
     decoder.close()
+    var past = History()
+    check(past[0] == nil && past[-1] == nil, "empty history")
+    for url in ["a", "b", "c"] { past.commit(url, by: nil, posted: false, leaving: 5) }
+    check(past[-1]?.url == "b" && past[-1]?.scroll == 5 && past[1] == nil, "history")
+    past.commit("b", by: -1, posted: false, leaving: 70)
+    check(past[0]?.url == "b" && past[1]?.url == "c" && past[1]?.scroll == 70, "back")
+    past.commit("b", by: nil, posted: true, leaving: 0)
+    check(past[0]?.posted == true && past[-1]?.posted == false && past[1] == nil, "form answer")
+    for n in 0..<300 { past.commit("\(n)", by: nil, posted: false, leaving: 0) }
+    check(past[-255]?.url == "44" && past[-256] == nil, "history limit")
     // The cases of resource_policy in crates/browser: both sides have to agree.
     let site = URL(string: "https://news.example.org/story")!
     let nas = URL(string: "https://localhost:8443/")!

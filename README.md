@@ -36,7 +36,7 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Intel Mac and universal binaries | Untested | The build produces a local architecture app. It does not assemble a universal binary. |
 | Embedded builds | Separate host | The same Rust libraries can be embedded directly with a different SDK. The host supplies its own UI, network, storage and scheduling. |
 | Windows and Linux | No | No native desktop application or installer for either platform yet. |
-| Windows and tabs | Yes | ⌘N opens a window, ⌘T opens a tab, ⌘W closes it. Each tab has its own renderer process. |
+| Windows and tabs | Yes | ⌘N opens a window, ⌘T opens a tab, ⌘W closes it. Every page gets its own renderer process. |
 | Address bar and search | Yes | ⌘L focuses the address. Bare domains use HTTPS. Plain search terms go to DuckDuckGo with strict Safe Search requested. |
 | DuckDuckGo results | Partial | Edit the query above the results and press Return. Webly opens supported HTTPS result links directly. The HTML results page has no pagination or region controls here. Verification challenges can interrupt search. |
 | Back, forward, reload and home | Yes | `⌘[` and `⌘]` move through the current tab. ⌘R reloads. The home button opens `webly://home/`. |
@@ -112,7 +112,7 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Page resource budget | Enforced | CSS loads first, then pictures, with up to six downloads at once. The host skips CSS that would exceed 4 MiB and stops adding pictures above 64 MiB combined CSS and decoded image bytes. |
 | Viewport and pixel density | Partial | Width and height each cap at 4,096 points. Text, shapes and controls are drawn at the display’s own density, up to 3×. A frame over 128 MB falls back to 1×. Pictures are still chosen at 1× density. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
-| Sandbox | Partial | On macOS each tab’s renderer gives up file, network, program and system service access before it reads a page. It keeps its pipes to the app and one system font. The app also checks the addresses a renderer asks for. Downloaded pictures and inline icons are decoded in another process for each page, which has no access at all beyond its pipes. Limits: the app itself is not sandboxed, one tab keeps its renderer when it moves between sites, and macOS system calls are not filtered further. Other hosts that run the worker have to confine it themselves. |
+| Sandbox | Partial | On macOS every page gets a new renderer, which gives up file, network, program and system service access before it reads a page. It keeps its pipes to the app and one system font. The app keeps the history of a tab and never sends it to a renderer. A typed address goes only to the renderer of the page it opens. The app also checks the addresses a renderer asks for. Downloaded pictures and inline icons are decoded in another process for each page, which has no access at all beyond its pipes. Limits: the app itself is not sandboxed, and macOS system calls are not filtered further. Other hosts that run the worker have to confine it themselves. |
 | Isolation and distribution | Preview only | A stopped tab reloads once with its history and position. If the page stops again within a minute, Webly shows a message instead. The sandbox has had no independent security review. Local builds are ad hoc signed and unnotarized. |
 
 ## Standalone example and checks

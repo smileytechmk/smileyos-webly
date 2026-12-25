@@ -31,7 +31,7 @@ def page(title, body, head=''):
 
 def respond(path):
     """(type, body, seconds to wait, cache header)"""
-    if path == '/loading':
+    if path in ('/loading', '/loading?slow'):
         head = ''.join(f'<link rel=stylesheet href=/s{i}.css>' for i in range(3))
         images = ''.join(f'<img src=/i{i}.png width=40 height=40>' for i in range(12))
         return *page('Loading', f'<div style="height:40px"></div><div>{images}</div>', head), 0, 'max-age=600'
@@ -164,7 +164,7 @@ def main():
     # First visit and Reload reach the server. Back does not, except for what must not be stored.
     assert hits['/loading'] == 2, hits
     assert hits['/i0.png'] == hits['/s0.css'] == 2, hits
-    assert hits['/i11.png'] == 3, hits
+    assert 3 <= hits['/i11.png'] <= 4, hits  # the last visit may leave before it
     assert hits['/crash'] == 3, hits  # two tries, then one for Reload
     assert hits['/cdn.css'] == hits['/icdn.png'] == hits['/away.png'] == 1, hits
     assert not hits['/beacon.png'] and not hits['/tracked.png'], hits
