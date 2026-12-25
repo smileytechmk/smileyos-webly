@@ -172,7 +172,7 @@ pub fn toggle_target(doc: &Document, n: NodeId) -> Vec<NodeId> {
     Vec::new()
 }
 
-fn radio_peers(doc: &Document, target: NodeId) -> Vec<NodeId> {
+pub fn radio_peers(doc: &Document, target: NodeId) -> Vec<NodeId> {
     let name = String::from(doc.attr(target, "name").unwrap_or(""));
     let form = form_of(doc, target);
     let scope = if form != NONE && form != target {
@@ -248,8 +248,62 @@ pub fn is_tracker(url: &str) -> bool {
         "browser.sentry-cdn.com",
         "plausible.io",
         "cloudflareinsights.com",
+        "2mdn.net",
+        "adform.net",
+        "adnxs.com",
+        "adroll.com",
+        "agkn.com",
+        "analytics.yahoo.com",
+        "bidswitch.net",
+        "bizographics.com",
+        "bluekai.com",
+        "bounceexchange.com",
+        "branch.io",
+        "casalemedia.com",
+        "chartbeat.com",
+        "chartbeat.net",
+        "crazyegg.com",
+        "crwdcntrl.net",
+        "demdex.net",
+        "doubleverify.com",
+        "everesttech.net",
+        "exelator.com",
+        "eyeota.net",
+        "googletagservices.com",
+        "hs-analytics.net",
+        "imrworldwide.com",
+        "krxd.net",
+        "list-manage.com/track",
+        "liadm.com",
+        "mathtag.com",
+        "matomo.cloud",
+        "mc.yandex.ru",
+        "ml314.com",
+        "moatads.com",
+        "mouseflow.com",
+        "omtrdc.net",
+        "openx.net",
+        "parsely.com",
+        "permutive.com",
+        "pixel.quantcount.com",
+        "pixel.wp.com",
+        "pubmatic.com",
+        "px.ads.linkedin.com",
+        "rlcdn.com",
+        "rubiconproject.com",
+        "sharethrough.com",
+        "simpli.fi",
+        "smartadserver.com",
+        "statcounter.com",
+        "stats.wp.com",
+        "t.co/i/adsct",
+        "tapad.com",
+        "top-fwz1.mail.ru",
+        "tremorhub.com",
+        "yieldmo.com",
+        "zedo.com",
     ];
-    let h = wurl::host(url).to_ascii_lowercase();
+    let h = wurl::host(url).trim_end_matches('.').to_ascii_lowercase();
     let low = url.to_ascii_lowercase();
     HOSTS.iter().any(|t| {
         if t.contains('/') {
@@ -258,4 +312,69 @@ pub fn is_tracker(url: &str) -> bool {
             h == *t || h.ends_with(&format!(".{}", t))
         }
     })
+}
+
+/// A name or address on this computer or its local network. Unusual number forms count as local:
+/// no public site needs them.
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let last = h.rsplit('.').next().unwrap_or("");
+    if h.starts_with('[') || !h.contains('.') {
+        return true;
+    }
+    if last.starts_with(|c: char| c.is_ascii_digit()) {
+        let parts: Vec<Option<u8>> = h.split('.').map(|p| p.parse().ok()).collect();
+        return match parts[..] {
+            [Some(a), Some(b), Some(_), Some(_)] => match (a, b) {
+                (0 | 10 | 127, _) | (169, 254) | (192, 168) => true,
+                (100, b) => (64..128).contains(&b),
+                (172, b) => (16..32).contains(&b),
+                (a, _) => a >= 224,
+            },
+            _ => true,
+        };
+    }
+    matches!(last, "localhost" | "local" | "internal" | "lan" | "home" | "arpa")
+}
+
+/// May a page load this style sheet or picture? A page from the internet must not reach into the
+/// local network, and known trackers are never contacted.
+pub fn may_load(page: &str, url: &str) -> bool {
+    wurl::split(url).scheme.eq_ignore_ascii_case("https")
+        && !is_tracker(url)
+        && (!is_local_host(wurl::host(url)) || is_local_host(wurl::host(page)))
+}
+
+#[test]
+fn resource_policy() {
+    let page = "https://news.example.org/story";
+    for url in [
+        "https://news.example.org/a.css",
+        "https://cdn.jsdelivr.net/npm/x.css",
+        "https://8.8.8.8/x.png",
+        "https://172.32.0.1/x.png",
+    ] {
+        assert!(may_load(page, url), "{url}");
+    }
+    for url in [
+        "http://cdn.example.org/a.css",
+        "data:image/png;base64,AA",
+        "https://www.google-analytics.com/collect",
+        "https://GOOGLE-ANALYTICS.com./collect",
+        "https://x@stats.wp.com:443/g.gif",
+        "https://localhost/x.png",
+        "https://printer/x.png",
+        "https://nas.local/x.png",
+        "https://127.0.0.1:8443/x.png",
+        "https://127.1/x.png",
+        "https://2130706433/x.png",
+        "https://0x7f.0.0.1/x.png",
+        "https://10.1.2.3/x.png",
+        "https://192.168.1.1/x.png",
+        "https://172.16.0.9/x.png",
+        "https://[::1]/x.png",
+    ] {
+        assert!(!may_load(page, url), "{url}");
+    }
+    assert!(may_load("https://localhost:8443/", "https://127.0.0.1:8443/x.png"));
 }

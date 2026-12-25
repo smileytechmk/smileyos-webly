@@ -165,7 +165,7 @@ pub mod simd {
         }
     }
 }
-pub use layers::{kept_stats, release_kept, set_kept_max};
+pub use layers::{kept_stats, release_kept, set_kept_max, set_layer_max};
 
 /// (x0, y0, x1, y1) in buffer pixels, x1/y1 exclusive.
 pub type Clip = (i32, i32, i32, i32);
@@ -286,18 +286,24 @@ impl Images for NoImages {
     }
 }
 
+#[path = "render_field.rs"]
+pub mod field;
+
 /// What the renderer needs to know about interactive state.
 #[derive(Clone, Copy)]
 pub struct UiState {
     pub focus: NodeId,
     pub caret: bool,
+    /// The caret and the other end of the selection in the focused field: byte offsets, past the end = the end.
+    pub at: usize,
+    pub anchor: usize,
     pub hover_link: NodeId,
     pub accent: Color,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { focus: NONE, caret: false, hover_link: NONE, accent: Color::rgb(0x2f, 0x6f, 0xe0) }
+        UiState { focus: NONE, caret: false, at: usize::MAX, anchor: usize::MAX, hover_link: NONE, accent: Color::rgb(0x2f, 0x6f, 0xe0) }
     }
 }
 
@@ -1844,8 +1850,8 @@ fn mix(a: Color, b: Color, k: u32) -> Color {
 /// A slider / progress / meter track (V8: Chrome's look): 8 px tall in the middle of the box, round ends, a 1 px
 /// edge; the part up to `split` (x) filled with `fill` and its own edge.
 #[allow(clippy::too_many_arguments)]
-fn track(t: &mut Target, clip: Clip, x: i32, y: i32, w: i32, h: i32, split: Option<(i32, Color, Color)>, rest: Color, edge: Color) {
-    let th = 8.min(h).max(2);
+fn track(t: &mut Target, clip: Clip, k: i32, x: i32, y: i32, w: i32, h: i32, split: Option<(i32, Color, Color)>, rest: Color, edge: Color) {
+    let th = (8 * k).min(h).max(2);
     let ty = y + (h - th) / 2;
     let r = th / 2;
     let (sx, fill, fedge) = split.unwrap_or((x, rest, edge));
@@ -1853,12 +1859,12 @@ fn track(t: &mut Target, clip: Clip, x: i32, y: i32, w: i32, h: i32, split: Opti
     let right = inter(clip, (sx, ty, x + w, ty + th));
     if !empty(right) {
         rounded(t, right, x, ty, w, th, r, edge);
-        rounded(t, right, x + 1, ty + 1, w - 2, th - 2, (r - 1).max(0), rest);
+        rounded(t, right, x + k, ty + k, w - 2 * k, th - 2 * k, (r - k).max(0), rest);
     }
     let left = inter(clip, (x, ty, sx, ty + th));
     if !empty(left) {
         rounded(t, left, x, ty, w, th, r, fedge);
-        rounded(t, left, x + 1, ty + 1, w - 2, th - 2, (r - 1).max(0), fill);
+        rounded(t, left, x + k, ty + k, w - 2 * k, th - 2 * k, (r - k).max(0), fill);
     }
 }
 
@@ -1867,9 +1873,11 @@ fn track(t: &mut Target, clip: Clip, x: i32, y: i32, w: i32, h: i32, split: Opti
 #[allow(clippy::too_many_arguments)]
 fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i32, w: i32, h: i32, node: NodeId, kind: ReplacedKind, px: u16, color: Color, bare: bool, look: &crate::layout::paint::WidgetLook) {
     let fr = look.frame;
+    // device pixels per CSS pixel: the built-in parts below are given in CSS pixels
+    let k = look.scale.max(1) as i32;
     // the border box (the focus ring and the controls drawn whole)
     let (bx, by, bw, bh) = (x - fr[0] as i32, y - fr[1] as i32, w + (fr[0] + fr[2]) as i32, h + (fr[1] + fr[3]) as i32);
-    let c = inter(clip, (bx - 2, by - 2, bx + bw + 2, by + bh + 2));
+    let c = inter(clip, (bx - 2 * k, by - 2 * k, bx + bw + 2 * k, by + bh + 2 * k));
     if empty(c) {
         return;
     }
@@ -1889,75 +1897,70 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
     let ring = |t: &mut Target| {
         // keyboard focus on a field: the accent ring around it (the caret alone is easy to miss)
         if focused && !bare {
-            rrect_aa(t, clip, bx - 1, by - 1, bw + 2, bh + 2, 4, 2, accent);
+            rrect_aa(t, clip, bx - k, by - k, bw + 2 * k, bh + 2 * k, 4 * k, 2 * k, accent);
         }
     };
     match kind {
-        ReplacedKind::TextInput | ReplacedKind::Password => {
-            let v = value("");
-            let (text, col) = if v.is_empty() {
+        ReplacedKind::TextInput | ReplacedKind::Password | ReplacedKind::TextArea => {
+            let multi = kind == ReplacedKind::TextArea;
+            let v = if multi { el.and_then(|e| e.value.clone()).unwrap_or_else(|| doc.text_content(node)) } else { value("") };
+            let (mut at, mut anchor) = (ui.at.min(v.len()), ui.anchor.min(v.len()));
+            let empty_v = v.is_empty();
+            let (s, col) = if empty_v {
                 (String::from(el.and_then(|e| e.attr("placeholder")).unwrap_or("")), look.placeholder.unwrap_or(Color::rgb(0x75, 0x75, 0x75)))
             } else if kind == ReplacedKind::Password {
+                // the caret counts letters of the value: three bytes for each bullet
+                let bullets = |i: usize| v.char_indices().take_while(|(j, _)| *j < i).count() * 3;
+                (at, anchor) = (bullets(at), bullets(anchor));
                 (v.chars().map(|_| '\u{2022}').collect::<String>(), color)
             } else {
                 (v, color)
             };
-            // keep the end of a long value in sight
-            let mut s = text.as_str();
-            while !s.is_empty() && width(s) > w - 1 {
-                let mut it = s.char_indices();
-                it.next();
-                s = it.next().map(|(i, _)| &s[i..]).unwrap_or("");
-            }
-            let tw = width(s);
-            txt(t, tc, x, ty, s, col);
-            ring(t);
-            if focused && ui.caret {
-                let cx = if v_is_empty(el) { x } else { (x + tw).min(x + w - 1) };
-                let top = (ty - px as i32 / 8).max(by + 1);
-                let bottom = (ty + (px as i32 * 5) / 4 + px as i32 / 8).min(by + bh - 1);
-                rect(t, c, cx, top, 1, bottom - top, color);
-            }
-        }
-        ReplacedKind::TextArea => {
-            let v = el.and_then(|e| e.value.clone()).unwrap_or_else(|| doc.text_content(node));
-            let empty_v = v.is_empty();
-            let (v, col) = if empty_v { (String::from(el.and_then(|e| e.attr("placeholder")).unwrap_or("")), look.placeholder.unwrap_or(Color::rgb(0x75, 0x75, 0x75))) } else { (v, color) };
-            let lh = (px as i32 * 6) / 5;
-            let mut yy = ty;
-            let mut last_w = 0;
-            for line in v.split('\n') {
-                if yy > ty && yy + lh > y + h {
+            let on_edge = |i: usize| (0..=i).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+            (at, anchor) = if empty_v { (0, 0) } else { (on_edge(at), on_edge(anchor)) };
+            let view = field::rows(&s, multi, w, h, px, look, focused.then_some(at));
+            let lh = if multi { field::line_height(px) } else { 0 };
+            let (from, to) = (at.min(anchor), at.max(anchor));
+            for (i, &(a, b)) in view.rows.iter().enumerate().skip(view.top) {
+                let yy = ty + (i - view.top) as i32 * lh;
+                if yy > ty && yy + lh > y + h + lh / 3 {
                     break;
                 }
-                txt(t, tc, x, yy, line, col);
-                last_w = width(line);
-                yy += lh;
+                let top = if multi { yy } else { (ty - px as i32 / 8).max(by + 1) };
+                let bottom = if multi { yy + lh } else { (ty + (px as i32 * 5) / 4 + px as i32 / 8).min(by + bh - 1) };
+                let place = |i: usize| if i == a { x - view.shift } else { x - view.shift + width(&s[a..i]) };
+                if focused && from < to && from <= b && to > a {
+                    let (l, r) = (place(from.max(a)), place(to.min(b)));
+                    // a selected line break shows as a little space
+                    let r = if to > b && multi { r + 4 * k } else { r };
+                    rect(t, tc, l, top, r - l, bottom - top, Color::rgb(0xb4, 0xd5, 0xfe));
+                }
+                txt(t, tc, x - view.shift, yy, &s[a..b], col);
+                let last = view.rows.get(i + 1).is_none_or(|n| at < n.0);
+                if focused && ui.caret && at >= a && last {
+                    rect(t, c, place(at).min(x + w - k), top, k, bottom - top, color);
+                }
             }
             // Chrome's resize grip: two short slanted lines in the corner
-            if !bare && bw >= 20 && bh >= 20 {
-                let (gx8, gy8) = ((bx + bw - 3) * 8, (by + bh - 3) * 8);
+            if multi && !bare && bw >= 20 * k && bh >= 20 * k {
+                let (gx8, gy8) = ((bx + bw - 3 * k) * 8, (by + bh - 3 * k) * 8);
                 let g = Color::rgb(0x76, 0x76, 0x76);
-                aa_polyline(t, c, &[(gx8 - 48, gy8), (gx8, gy8 - 48)], 8, g);
-                aa_polyline(t, c, &[(gx8 - 22, gy8), (gx8, gy8 - 22)], 8, g);
+                aa_polyline(t, c, &[(gx8 - 48 * k, gy8), (gx8, gy8 - 48 * k)], 8 * k, g);
+                aa_polyline(t, c, &[(gx8 - 22 * k, gy8), (gx8, gy8 - 22 * k)], 8 * k, g);
             }
             ring(t);
-            if focused && ui.caret {
-                let cx = if empty_v { x } else { (x + last_w).min(x + w - 1) };
-                rect(t, c, cx, yy - lh, 1, lh, color);
-            }
         }
         ReplacedKind::Checkbox => {
             let on = el.map(|e| e.checked.unwrap_or_else(|| e.has_attr("checked"))).unwrap_or(false);
             let (sx, sy, s) = (bx, by, bw.min(bh));
             if on {
-                rounded(t, c, sx, sy, s, s, 2, accent);
+                rounded(t, c, sx, sy, s, s, 2 * k, accent);
                 // Chrome's check mark, scaled with the box
                 let p = |a: i32, b: i32| (sx * 8 + a * s * 8 / 130, sy * 8 + b * s * 8 / 130);
                 aa_polyline(t, c, &[p(29, 64), p(55, 90), p(102, 27)], (s * 8 * 18 / 130).max(10), Color::WHITE);
             } else {
-                rounded(t, c, sx, sy, s, s, 2, grey);
-                rounded(t, c, sx + 1, sy + 1, s - 2, s - 2, 1, Color::WHITE);
+                rounded(t, c, sx, sy, s, s, 2 * k, grey);
+                rounded(t, c, sx + k, sy + k, s - 2 * k, s - 2 * k, k, Color::WHITE);
             }
         }
         ReplacedKind::Radio => {
@@ -1966,11 +1969,11 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
             let (cx8, cy8, r8) = (bx * 8 + s * 4, by * 8 + s * 4, s * 4);
             if on {
                 aa_disc(t, c, cx8, cy8, r8, accent);
-                aa_disc(t, c, cx8, cy8, r8 - 8, Color::WHITE);
-                aa_disc(t, c, cx8, cy8, r8 - 8 - 12, accent);
+                aa_disc(t, c, cx8, cy8, r8 - 8 * k, Color::WHITE);
+                aa_disc(t, c, cx8, cy8, r8 - 20 * k, accent);
             } else {
                 aa_disc(t, c, cx8, cy8, r8, grey);
-                aa_disc(t, c, cx8, cy8, r8 - 8, Color::WHITE);
+                aa_disc(t, c, cx8, cy8, r8 - 8 * k, Color::WHITE);
             }
         }
         ReplacedKind::Select => {
@@ -2000,12 +2003,12 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
                 }
             }
             // Chrome: the label 4 px in, the arrow 4 px from the right edge (`appearance: none` = the page draws its own)
-            let inset = if bare { 0 } else { 4 };
-            let right = if bare { x + w } else { x + w - 16 };
+            let inset = if bare { 0 } else { 4 * k };
+            let right = if bare { x + w } else { x + w - 16 * k };
             txt(t, inter(tc, (x, by, right, by + bh)), x + inset, ty, &label, color);
             if !bare {
-                let (ax8, ay8) = ((x + w) * 8 - 68, (by * 8 + bh * 4) - 4);
-                aa_polyline(t, c, &[(ax8 - 28, ay8 - 16), (ax8, ay8 + 12), (ax8 + 28, ay8 - 16)], 12, color);
+                let (ax8, ay8) = ((x + w) * 8 - 68 * k, (by * 8 + bh * 4) - 4 * k);
+                aa_polyline(t, c, &[(ax8 - 28 * k, ay8 - 16 * k), (ax8, ay8 + 12 * k), (ax8 + 28 * k, ay8 - 16 * k)], 12 * k, color);
             }
             ring(t);
         }
@@ -2019,9 +2022,9 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
             let hi = if hi < lo { lo } else { hi };
             let v = value("").trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or((lo + hi) / 2.0);
             let f = if hi > lo { ((v - lo) / (hi - lo)).clamp_f(0.0, 1.0) } else { 0.0 };
-            let d = 16.min(bh).max(4);
+            let d = (16 * k).min(bh).max(4);
             let tx8 = bx * 8 + d * 4 + ((bw - d) as f32 * 8.0 * f) as i32;
-            track(t, c, bx, by, bw, bh, Some((tx8 >> 3, accent, mix(accent, grey, 128))), Color::rgb(0xef, 0xef, 0xef), Color::rgb(0xb2, 0xb2, 0xb2));
+            track(t, c, k, bx, by, bw, bh, Some((tx8 >> 3, accent, mix(accent, grey, 128))), Color::rgb(0xef, 0xef, 0xef), Color::rgb(0xb2, 0xb2, 0xb2));
             aa_disc(t, c, tx8, by * 8 + bh * 4, d * 4, accent);
         }
         ReplacedKind::Progress => {
@@ -2030,7 +2033,7 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
                 let f = (v / max).clamp_f(0.0, 1.0);
                 (bx + (bw as f32 * f) as i32, accent, mix(accent, grey, 128))
             });
-            track(t, c, bx, by, bw, bh, split, Color::rgb(0xef, 0xef, 0xef), Color::rgb(0xb2, 0xb2, 0xb2));
+            track(t, c, k, bx, by, bw, bh, split, Color::rgb(0xef, 0xef, 0xef), Color::rgb(0xb2, 0xb2, 0xb2));
         }
         ReplacedKind::Meter => {
             let min = num("min").unwrap_or(0.0);
@@ -2053,23 +2056,23 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
             let f = if max > min { (v - min) / (max - min) } else { 0.0 };
             let edge = Color::rgb(0xcb, 0xcb, 0xcb);
             // the value bar inside the edge
-            let th = 8.min(bh).max(2);
+            let th = (8 * k).min(bh).max(2);
             let ty8 = by + (bh - th) / 2;
-            track(t, c, bx, by, bw, bh, None, Color::rgb(0xef, 0xef, 0xef), edge);
-            let fx = bx + 1 + ((bw - 2) as f32 * f) as i32;
-            let left = inter(c, (bx + 1, ty8 + 1, fx, ty8 + th - 1));
+            track(t, c, k, bx, by, bw, bh, None, Color::rgb(0xef, 0xef, 0xef), edge);
+            let fx = bx + k + ((bw - 2 * k) as f32 * f) as i32;
+            let left = inter(c, (bx + k, ty8 + k, fx, ty8 + th - k));
             if !empty(left) {
-                rounded(t, left, bx + 1, ty8 + 1, bw - 2, th - 2, (th / 2 - 1).max(0), fill);
+                rounded(t, left, bx + k, ty8 + k, bw - 2 * k, th - 2 * k, (th / 2 - k).max(0), fill);
             }
         }
         ReplacedKind::Color => {
             let v = value("#000000");
             let col = crate::css::values::parse_color(&crate::css::tokenizer::tokenize(&v), Color::rgb(0, 0, 0)).unwrap_or(Color::rgb(0, 0, 0));
             // Chrome's swatch: the content box less 2 px at the sides and 4 px above and below, a 1 px grey edge
-            let (sx, sy, sw, sh) = (x + 2, y + 4, w - 4, h - 8);
-            if sw > 2 && sh > 2 {
+            let (sx, sy, sw, sh) = (x + 2 * k, y + 4 * k, w - 4 * k, h - 8 * k);
+            if sw > 2 * k && sh > 2 * k {
                 rect(t, c, sx, sy, sw, sh, Color::rgb(0x77, 0x77, 0x77));
-                rect(t, c, sx + 1, sy + 1, sw - 2, sh - 2, Color { a: 255, ..col });
+                rect(t, c, sx + k, sy + k, sw - 2 * k, sh - 2 * k, Color { a: 255, ..col });
             }
         }
         ReplacedKind::File => {
@@ -2092,10 +2095,6 @@ fn widget(t: &mut Target, clip: Clip, doc: &Document, ui: &UiState, x: i32, y: i
         }
         _ => {}
     }
-}
-
-fn v_is_empty(el: Option<&crate::dom::Element>) -> bool {
-    el.map(|e| e.value.as_deref().unwrap_or(e.attr("value").unwrap_or("")).is_empty()).unwrap_or(true)
 }
 
 trait ClampF {
@@ -2220,6 +2219,8 @@ pub fn widget_nonce(items: &[Item], doc: &Document, ui: &UiState) -> u64 {
         }
         if *node == ui.focus {
             h.b(&[2, ui.caret as u8]);
+            h.b(&ui.at.to_le_bytes());
+            h.b(&ui.anchor.to_le_bytes());
         }
     }
     h.0
@@ -2279,6 +2280,8 @@ fn widget_state_hash(doc: &Document, ui: &UiState, node: NodeId) -> u64 {
     }
     if node == ui.focus {
         h.b(&[2, ui.caret as u8]);
+        h.b(&ui.at.to_le_bytes());
+        h.b(&ui.anchor.to_le_bytes());
     }
     h.0
 }

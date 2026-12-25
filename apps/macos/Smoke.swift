@@ -282,6 +282,8 @@ extension App {
         !tab.refine.isHidden && tab.window.title.contains("DuckDuckGo")
       }
       check(tab.refine.stringValue == "solar system", "query field")
+      // The site's style sheet comes from another host and moves the results.
+      await eventually("Result styles") { !tab.loading }
       guard
         let result = canvas.hits.first(where: {
           $0.link?.hasPrefix("https://en.wikipedia.org/wiki/") == true
@@ -352,10 +354,10 @@ extension App {
       }
       tab.window.setFrame(
         NSRect(x: initial.minX, y: initial.minY, width: 560, height: initial.height), display: true)
-      await eventually("Narrow results") { canvas.page?.width == 488 }
+      await eventually("Narrow results") { canvas.pageSize.width == 488 }
       check(!tab.refine.isHidden && tab.refine.frame.width > 420, "Search field on resize")
       tab.window.setFrame(initial, display: true)
-      await eventually("Resize back") { canvas.page?.width == 968 }
+      await eventually("Resize back") { canvas.pageSize.width == 968 }
 
       print("Web results, direct link, article selection, find, Back and new search passed")
 

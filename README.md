@@ -50,12 +50,12 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Links and anchors | Partial | Click to follow a link. ⌘-click a text link for a new tab or right-click to copy its address. Section links support percent-encoded element IDs. No automatic pop-ups. |
 | Scrolling and resize | Partial | Wheel, trackpad, arrow keys, Page Up, Page Down and Space scroll vertically. Resizing reflows the page. No nested scroll routing or horizontal panning. |
 | Find in page | Partial | ⌘F searches, ⌘G advances. Up to 999 case-insensitive matches. Text split across drawing runs can be missed. |
-| Text selection, copy and paste | Partial | Drag in rendered page text, double-click a word, triple-click a line or press ⌘A. Copy with ⌘C or the context menu. Plain text up to 8 MiB. Fixed or transformed text, bidirectional layouts and complex glyphs have selection limits. Paste works in native fields. |
-| Form controls | Partial | Checkboxes and radio buttons can toggle. The engine can construct GET and POST submissions. Page text input, uploads and submission are unavailable in this app. |
+| Text selection, copy and paste | Partial | Drag in rendered page text, double-click a word, triple-click a line or press ⌘A. Copy with ⌘C or the context menu. Plain text up to 8 MiB. Fixed or transformed text, bidirectional layouts and complex glyphs have selection limits. Paste works in native and page text fields. |
+| Form controls | Partial | Text fields, text areas, checkboxes, radio buttons and single-choice lists work. Forms are sent by GET or POST over HTTPS. `required` and `maxlength` are checked, other validation is left to the site. A POST is never repeated by Reload, Back or crash recovery. Password fields, file uploads, date pickers, sliders and buttons that need scripts are unavailable. Cookies are off, so forms that depend on a session may be refused by the site. |
 | Reader mode | No | The shared reader layout is available to embedders. The Mac app has no reader switch. |
 | Page zoom, print and PDF | No | No zoom commands, print dialog or PDF viewer. |
 | Saving and downloads | Partial | Save Preview writes a PNG of the displayed picture through a save dialog. No original file downloads, download manager or Save Page command. |
-| Accessibility and input methods | Partial | Native controls use AppKit. The page is a raster surface without a full accessibility tree, keyboard focus traversal or text composition. |
+| Accessibility and input methods | Partial | Native controls use AppKit. Page fields accept keyboard layouts, dead keys, input methods, cut, copy and paste. Tab moves between text fields only. There is no undo in page fields. The page is a raster surface without a full accessibility tree. |
 | Extensions and developer tools | No | No extension API, inspector or interactive script console. Developer examples run from the command line. |
 
 ### HTML, layout and graphics
@@ -63,9 +63,9 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | Feature | macOS preview | Behavior and limits |
 | --- | --- | --- |
 | HTML parsing and entities | Partial | Includes implied elements, common auto-closing rules, tables and named references. Nesting is capped at 512. Recovery for misnested formatting tags is simplified. |
-| Character encodings | Partial | The app decodes bodies as UTF-8 with replacement. The engine also offers a BOM, HTTP and meta charset decoder for hosts that wire it in. |
+| Character encodings | Partial | Pages and style sheets use their byte order mark or meta charset, else UTF-8, else windows-1252. The app does not pass on a charset given only in the HTTP header. |
 | CSS cascade and selectors | Partial | Inline styles, style blocks, specificity, inheritance and common selectors. Unsupported rules or properties can change a page’s appearance. |
-| Linked CSS | Partial | Loads same-origin HTTPS links with `rel="stylesheet"` and CSS MIME type. Nested imports and CDN styles are unavailable. |
+| Linked CSS | Partial | Loads up to 16 HTTPS sheets with `rel="stylesheet"` and CSS MIME type, including from CDNs. Nested imports are unavailable. |
 | Responsive styles | Partial | Viewport media queries and some container queries. The preview uses light mode for page layout. |
 | Blocks, inline text, lists and tables | Partial | Common flow and table layouts work. Complex pages can wrap or size differently. |
 | Flexbox, grid and columns | Partial | Includes flex wrapping, gaps, grid tracks and spans. Multi-column balancing breaks between blocks. Advanced placement can differ. |
@@ -103,16 +103,16 @@ The **macOS preview** column describes what you can use in the app today. A **Pa
 | HTTPS and redirects | Yes | URLSession handles TLS. Top-level HTTPS redirects are allowed. URLs containing user credentials are rejected. |
 | HTTP, local files and other schemes | No | The app accepts HTTPS and internal Webly addresses for Home, About, Web, Wikipedia, Pictures, Pinned and History. No local file browsing. |
 | Document types | Partial | Requires a successful 2xx HTML or XHTML response. XHTML goes through the HTML parser. Unsupported file types including PDF, audio and video show a Coming soon page. HTTP error bodies are not displayed. |
-| Third-party resources | Restricted | Stylesheets and images use the document’s HTTPS host and effective port, including after redirects. Wikipedia pages may also load up to eight Commons thumbnails from thumb.wikimedia.org or upload.wikimedia.org. The native search tools make separate requests. |
+| Third-party resources | Restricted | Style sheets and images may come from other HTTPS hosts. Those hosts see your IP address and the request, but no cookies or referring page. Redirects must stay on the same host. Known trackers, tiny pictures from other sites and local network addresses are not requested. A public name that resolves to a local address is not detected. The native search tools make separate requests. |
 | Cookies, authentication and password manager | Off | Ephemeral requests use no cookie jar or credential store. Sign-in flows and saved passwords are unavailable. |
 | Search privacy | Partial | Sending a query contacts the selected provider. Wikipedia and Pictures use the English Wikipedia and Wikimedia Commons APIs. Pictures requests previews from thumb.wikimedia.org or upload.wikimedia.org. Typing alone sends no suggestions. |
-| Tracking prevention | Partial | A list filters selected resource URLs. No comprehensive content blocker or private browsing mode. Searches leave the device and bookmarks persist. |
-| Offline use and caching | Partial | Built-in pages and the standalone example work offline. No URL cache, offline site archive or synchronization. |
-| Resource limits | Enforced | Up to 8 MiB per document, 32 distinct resource candidates and 2 MiB per resource response. Pictures decode to at most 1,024 pixels on the longest side. |
-| Page resource budget | Enforced | CSS loads first. The host skips CSS that would exceed 4 MiB and stops adding pictures above 24 MiB combined CSS and decoded image bytes. |
-| Viewport and pixel density | Partial | Width and height each cap at 4,096 pixels. Drawing uses one raster pixel per view point, so Retina text can look soft. |
+| Tracking prevention | Partial | A list of about 90 tracking and advertising services filters resource URLs. No comprehensive content blocker or private browsing mode. Searches leave the device and bookmarks persist. |
+| Offline use and caching | Partial | Built-in pages and the standalone example work offline. A 64 MB memory cache, shared by open tabs and cleared on quit, follows the server’s caching rules. Back and forward reuse it, Reload does not. Nothing is cached on disk. No offline site archive or synchronization. |
+| Resource limits | Enforced | Up to 8 MiB per document, 16 style sheets, 64 pictures and 2 MiB per resource response. Pictures decode to at most 1,024 pixels on the longest side. |
+| Page resource budget | Enforced | CSS loads first, then pictures, with up to six downloads at once. The host skips CSS that would exceed 4 MiB and stops adding pictures above 64 MiB combined CSS and decoded image bytes. |
+| Viewport and pixel density | Partial | Width and height each cap at 4,096 points. Text, shapes and controls are drawn at the display’s own density, up to 3×. A frame over 128 MB falls back to 1×. Pictures are still chosen at 1× density. |
 | Timeouts | Enforced | Network request and resource timeouts are 14 and 24 seconds. The host stops a renderer that takes over 15 seconds to answer a command. |
-| Isolation and distribution | Preview only | Separate processes limit the impact of a crash. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
+| Isolation and distribution | Preview only | Separate processes limit the impact of a crash. A stopped tab reloads once with its history and position. If the page stops again within a minute, Webly shows a message instead. There is no production renderer sandbox or security sign-off. Local builds are ad hoc signed and unnotarized. |
 
 ## Standalone example and checks
 
@@ -125,9 +125,13 @@ cargo build --locked --release -p smiley-js --example run
 bash crates/js/tests/run.sh
 cargo build --locked --release -p webly-worker
 python3 tools/test_worker.py
+python3 tools/test_pages.py
+python3 tools/fuzz_worker.py
 ```
 
-The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
+`test_pages.py` compares 30 original pages with approved pictures and needs a Mac’s Arial font. The fuzz check loads repeatable malformed documents and fails if the renderer crashes or hangs. It also types at random into forms. [CI](.github/workflows/ci.yml) runs these checks and builds the Mac app. The comparison suite uses Python 3 and Node. Use trusted local inputs only. On macOS, after building the app, run the offline smoke test below. The smoke test uses in-memory pins and a private pasteboard for selection and copy checks. Append `--network-test` to check DuckDuckGo searches for “solar system” and “example domain”, article navigation, Back, resizing, example.org, Wikipedia and Commons previews. The live checks depend on external results and page layouts. They do not save files.
+
+`python3 tools/test_app.py` builds a separate test app and drives it against an HTTPS server on your own Mac. It checks loading, caching and page behavior from download to painted pixels. Only that build in `target/local-test` accepts the test server’s certificate.
 
 ```sh
 dist/Webly.app/Contents/MacOS/Webly --smoke-test
@@ -135,6 +139,6 @@ dist/Webly.app/Contents/MacOS/Webly --smoke-test
 
 ## Embedding and maintenance
 
-Choose the SDK in your application independently of the compilation target. The shared libraries use `no_std` and `alloc`. Install one [paint provider](crates/paint/src/lib.rs) before layout or painting. A native host can use the Rust libraries directly without the worker or desktop SDK. The [software port](crates/software/src/lib.rs) is an alternative for hosts with a filesystem.
+Choose the SDK in your application independently of the compilation target. The shared libraries use `no_std` and `alloc`. Install one [paint provider](crates/paint/src/lib.rs) before layout or painting. A native host can use the Rust libraries directly without the worker or desktop SDK. The [software port](crates/software/src/lib.rs) is an alternative for hosts with a filesystem. Layout, hit testing and scrolling always use CSS pixels. Call `Page::set_scale` to paint for a denser display.
 
 When adding a capability, update the appropriate row and its test. Check the [page controller](crates/browser/src/page.rs), [worker protocol](crates/worker/src/main.rs), [script bindings](crates/web/src/script/prelude.js), [Mac controls](apps/macos/main.swift) and [network policy](apps/macos/Network.swift) before marking a feature available in the app.

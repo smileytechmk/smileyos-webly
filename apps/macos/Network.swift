@@ -9,9 +9,36 @@ func sameOrigin(_ a: URL, _ b: URL) -> Bool {
   secure(a) && secure(b) && a.host?.lowercased() == b.host?.lowercased()
     && (a.port ?? 443) == (b.port ?? 443)
 }
-private final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  let origin: URL?
-  init(_ origin: URL?) { self.origin = origin }
+// One transfer. Checks redirects and headers before accepting a body, and stops at the size limit.
+private final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private let origin: URL?
+  private let kind: Network.Resource
+  private let limit: Int
+  // Delegate calls arrive on the session's serial queue. The continuation is set before resume.
+  private var data = Data()
+  private var failure: Error?
+  private var posted = false
+  private var continuation: CheckedContinuation<(URL, Data), Error>?
+  init(origin: URL?, kind: Network.Resource) {
+    self.origin = origin
+    self.kind = kind
+    limit = origin == nil ? 8 << 20 : 2 << 20
+  }
+  /// Did the last request, after any redirects, still carry the form?
+  var answersForm: Bool { posted }
+  func run(_ request: URLRequest) async throws -> (URL, Data) {
+    posted = request.httpMethod == "POST"
+    let task = Network.session.dataTask(with: request)
+    task.delegate = self
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        continuation = $0
+        task.resume()
+      }
+    } onCancel: {
+      task.cancel()
+    }
+  }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -21,36 +48,10 @@ private final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Send
       completionHandler(nil)
       return
     }
+    posted = request.httpMethod == "POST"
     completionHandler(request)
   }
-}
-enum Network {
-  static let session: URLSession = {
-    let c = URLSessionConfiguration.ephemeral
-    c.httpShouldSetCookies = false
-    c.httpCookieStorage = nil
-    c.urlCredentialStorage = nil
-    c.urlCache = nil
-    c.timeoutIntervalForRequest = 14
-    c.timeoutIntervalForResource = 24
-    return URLSession(configuration: c)
-  }()
-  struct UnsupportedDocument: Error {
-    let url: URL
-    let format: String
-  }
-  enum Resource { case document, stylesheet, image, search, thumbnail }
-  static func get(_ url: URL, origin: URL? = nil, kind: Resource = .document) async throws -> (
-    URL, Data
-  ) {
-    guard secure(url), origin.map({ sameOrigin($0, url) }) ?? true else {
-      throw URLError(.unsupportedURL)
-    }
-    var request = URLRequest(url: url)
-    if kind == .search || kind == .thumbnail {
-      request.setValue("Webly/0.1 (macOS developer preview)", forHTTPHeaderField: "User-Agent")
-    }
-    let (stream, response) = try await session.bytes(for: request, delegate: Redirects(origin))
+  private func check(_ response: URLResponse) throws {
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
       let final = http.url, secure(final)
     else { throw URLError(.badServerResponse) }
@@ -68,19 +69,125 @@ enum Network {
           type == "application/pdf"
           ? "pdf"
           : type.hasPrefix("audio/") ? "audio" : type.hasPrefix("video/") ? "video" : "other"
-        throw UnsupportedDocument(url: final, format: format)
+        throw Network.UnsupportedDocument(url: final, format: format)
       }
       throw URLError(.cannotDecodeContentData)
     }
-    let max = origin == nil ? 8 << 20 : 2 << 20
-    guard response.expectedContentLength <= max else { throw URLError(.dataLengthExceedsMaximum) }
-    var data = Data()
-    for try await byte in stream {
-      if data.count >= max { throw URLError(.dataLengthExceedsMaximum) }
-      if data.count % 16384 == 0 { try Task.checkCancellation() }
-      data.append(byte)
+    guard response.expectedContentLength <= limit else {
+      throw URLError(.dataLengthExceedsMaximum)
     }
-    return (final, data)
+  }
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    do {
+      try check(response)
+      completionHandler(.allow)
+    } catch {
+      failure = error
+      completionHandler(.cancel)
+    }
+  }
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive part: Data) {
+    guard failure == nil else { return }
+    if data.count + part.count > limit {
+      failure = URLError(.dataLengthExceedsMaximum)
+      data = Data()
+      dataTask.cancel()
+    } else {
+      data.append(part)
+    }
+  }
+  #if LOCAL_TEST
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+      let space = challenge.protectionSpace
+      if ["localhost", "127.0.0.1"].contains(space.host), let trust = space.serverTrust {
+        completionHandler(.useCredential, URLCredential(trust: trust))
+      } else {
+        completionHandler(.performDefaultHandling, nil)
+      }
+    }
+  #endif
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?
+  ) {
+    if let error = failure ?? error {
+      continuation?.resume(throwing: error)
+    } else if let url = task.response?.url {
+      continuation?.resume(returning: (url, data))
+    } else {
+      continuation?.resume(throwing: URLError(.badServerResponse))
+    }
+    continuation = nil
+  }
+}
+enum Network {
+  static let session: URLSession = {
+    let c = URLSessionConfiguration.ephemeral
+    c.httpShouldSetCookies = false
+    c.httpCookieStorage = nil
+    c.urlCredentialStorage = nil
+    // Memory only: shared by the open tabs and gone when Webly quits. Servers decide what may be kept.
+    c.urlCache = URLCache(memoryCapacity: 64 << 20, diskCapacity: 0)
+    c.timeoutIntervalForRequest = 14
+    c.timeoutIntervalForResource = 24
+    return URLSession(configuration: c)
+  }()
+  struct UnsupportedDocument: Error {
+    let url: URL
+    let format: String
+  }
+  enum Resource { case document, stylesheet, image, search, thumbnail }
+  static func get(
+    _ url: URL, origin: URL? = nil, kind: Resource = .document,
+    cache: URLRequest.CachePolicy = .useProtocolCachePolicy
+  ) async throws -> (URL, Data) {
+    guard secure(url), origin.map({ sameOrigin($0, url) }) ?? true else {
+      throw URLError(.unsupportedURL)
+    }
+    var request = URLRequest(url: url, cachePolicy: cache)
+    if kind == .search || kind == .thumbnail {
+      request.setValue("Webly/0.1 (macOS developer preview)", forHTTPHeaderField: "User-Agent")
+    }
+    return try await Download(origin: origin, kind: kind).run(request)
+  }
+  /// Sends a form once. The last result says whether the page is the direct answer to it, and
+  /// not one the site redirected to.
+  static func post(_ url: URL, form: Data, from page: URL?) async throws -> (URL, Data, Bool) {
+    guard secure(url) else { throw URLError(.unsupportedURL) }
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    request.httpMethod = "POST"
+    request.httpBody = form
+    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    // Sites check this against forged requests. Other sites are not told where the form was.
+    if let page, sameOrigin(page, url), let host = url.host {
+      let port = url.port.map { ":\($0)" } ?? ""
+      request.setValue("https://" + host + port, forHTTPHeaderField: "Origin")
+    }
+    let download = Download(origin: nil, kind: .document)
+    let (final, data) = try await download.run(request)
+    return (final, data, download.answersForm)
+  }
+  /// Runs up to six jobs at once and hands over each result as soon as it is ready.
+  static func parallel<T: Sendable, R: Sendable>(
+    _ items: [T], _ job: @escaping @Sendable (T) async -> R,
+    _ finished: @MainActor (T, R) async throws -> Bool
+  ) async throws {
+    try await withThrowingTaskGroup(of: (T, R).self) { group in
+      var rest = items.makeIterator()
+      func add() { if let item = rest.next() { group.addTask { (item, await job(item)) } } }
+      for _ in 0..<6 { add() }
+      while let (item, result) = try await group.next() {
+        try Task.checkCancellation()
+        guard try await finished(item, result) else { break }
+        add()
+      }
+      group.cancelAll()
+    }
   }
   static func preview(_ data: Data) async -> CGImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),

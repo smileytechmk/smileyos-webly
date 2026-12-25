@@ -1,6 +1,6 @@
 //! A software paint port for hosts with a filesystem. No font is redistributed.
 use fontdue::Font;
-use std::{path::Path, sync::OnceLock};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, sync::OnceLock};
 use webly_paint::{Color, Paint, Weight};
 static FONTS: OnceLock<(Font, Option<Font>)> = OnceLock::new();
 
@@ -75,8 +75,55 @@ fn text(bytes: &[u8]) -> &str {
 fn size(px4: usize) -> f32 {
     (px4 as f32 * 0.25).clamp(1., 512.)
 }
+type Key = (usize, char, u32);
+struct Glyph {
+    metrics: fontdue::Metrics,
+    coverage: Vec<u8>,
+}
+/// Drawn letters and their widths, reused by every frame and layout. Starting over at the limit
+/// keeps the memory of a page with very many letters and sizes bounded.
+#[derive(Default)]
+struct Cache {
+    glyphs: HashMap<Key, Rc<Glyph>>,
+    bytes: usize,
+    widths: HashMap<Key, i64>,
+}
+const GLYPH_BYTES: usize = 16 << 20;
+const WIDTHS: usize = 1 << 16;
+thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
+
+// The faces are statics, so an address names one for the life of the process.
+fn key(f: &Font, c: char, px: f32) -> Key {
+    (f as *const Font as usize, c, px.to_bits())
+}
 fn advance(f: &Font, c: char, px: f32) -> i64 {
-    (glyph(f, c).metrics(c, px).advance_width * 256.).round() as i64
+    CACHE.with_borrow_mut(|cache| {
+        if cache.widths.len() >= WIDTHS {
+            cache.widths.clear();
+        }
+        *cache
+            .widths
+            .entry(key(f, c, px))
+            .or_insert_with(|| (glyph(f, c).metrics(c, px).advance_width * 256.).round() as i64)
+    })
+}
+fn drawn(f: &Font, c: char, px: f32) -> Rc<Glyph> {
+    let key = key(f, c, px);
+    if let Some(g) = CACHE.with_borrow(|cache| cache.glyphs.get(&key).cloned()) {
+        return g;
+    }
+    let (metrics, coverage) = glyph(f, c).rasterize(c, px);
+    let g = Rc::new(Glyph { metrics, coverage });
+    CACHE.with_borrow_mut(|cache| {
+        let size = g.coverage.len() + 96;
+        if cache.bytes + size > GLYPH_BYTES {
+            cache.glyphs.clear();
+            cache.bytes = 0;
+        }
+        cache.bytes += size;
+        cache.glyphs.insert(key, g.clone());
+    });
+    g
 }
 fn measure(t: &[u8], px4: usize, _face: u32, w: Weight) -> i64 {
     let f = font(w);
@@ -118,10 +165,11 @@ fn draw(
 ) -> i64 {
     let f = font(w);
     for ch in text(t).chars() {
-        let (m, a) = glyph(f, ch).rasterize(ch, size(px4));
+        let g = drawn(f, ch, size(px4));
+        let m = &g.metrics;
         let x = ((pen + 128) >> 8) + m.xmin as i64;
         let y = baseline as i64 - m.height as i64 - m.ymin as i64;
-        for (i, v) in a.into_iter().enumerate() {
+        for (i, &v) in g.coverage.iter().enumerate() {
             if v != 0 {
                 blend(
                     b,

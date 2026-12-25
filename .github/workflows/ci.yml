@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo test --locked --workspace --all-features
+      - name: Selection and repaint test (needs a system font)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core
+          cargo test --locked -p webly-browser -- --ignored
+
+  javascript:
+    name: JavaScript comparison with Node
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: cargo build --locked --release -p smiley-js --example run
+      - run: bash crates/js/tests/run.sh
+
+  macos:
+    name: Mac app, renderer and fuzzing
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fetch --locked
+      - run: python3 tools/notices.py --check
+      - name: Build the app and renderer
+        run: bash apps/macos/build.sh
+      - run: python3 tools/test_worker.py
+      - run: python3 tools/test_pages.py
+      - name: Fuzz the renderer with fixed seeds
+        run: |
+          pids=()
+          for seed in 1 2 3; do
+            python3 tools/fuzz_worker.py "$seed" 600 & pids+=($!)
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit $status

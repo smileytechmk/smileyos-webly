@@ -7,10 +7,18 @@ final class Canvas: NSView {
   }
   weak var tab: Tab?
   private(set) var page: CGImage?
+  /// Size of the page on screen in CSS pixels. The bitmap is larger on dense displays.
+  private(set) var pageSize = NSSize(width: 1, height: 1)
   private(set) var hits: [Hit] = []
   private(set) var highlights: [NSRect] = []
   private(set) var selected = false
   private(set) var scroll = 0
+  /// The page field that takes the keys, and the text an input method is composing in it.
+  private(set) var field: PageField?
+  var marked: NSRange?
+  #if LOCAL_TEST
+    var testChoice: Int?
+  #endif
   private var anchor: NSPoint?
   private var dragged = false
   private var clicks = 0
@@ -22,6 +30,8 @@ final class Canvas: NSView {
 
   func reset() {
     page = nil
+    field = nil
+    marked = nil
     hits = []
     highlights = []
     selected = false
@@ -29,10 +39,16 @@ final class Canvas: NSView {
     needsDisplay = true
   }
 
-  func update(_ info: Fields, image: CGImage? = nil) {
+  func update(_ info: Fields, image: CGImage? = nil, size: NSSize = .zero) {
     if let image {
       page = image
+      pageSize = size
       scroll = info["scroll"] as? Int ?? 0
+      field = PageField(info["field"])
+      if field == nil && marked != nil {
+        marked = nil
+        inputContext?.discardMarkedText()
+      }
       hits = (info["hits"] as? [[Any]] ?? []).compactMap { row in
         guard row.count == 5, let x = row[0] as? Int, let y = row[1] as? Int,
           let w = row[2] as? Int, let h = row[3] as? Int
@@ -55,18 +71,18 @@ final class Canvas: NSView {
   // The software renderer is top-down and may have limited either dimension.
   // Use the image that is actually displayed, including during live resize.
   func viewRect(_ r: NSRect) -> NSRect {
-    guard let page else { return .zero }
-    let sx = bounds.width / CGFloat(page.width)
-    let sy = bounds.height / CGFloat(page.height)
+    guard page != nil else { return .zero }
+    let sx = bounds.width / pageSize.width
+    let sy = bounds.height / pageSize.height
     return NSRect(
       x: r.minX * sx, y: bounds.height - r.maxY * sy, width: r.width * sx, height: r.height * sy)
   }
   private func point(_ event: NSEvent) -> NSPoint {
     let p = convert(event.locationInWindow, from: nil)
-    guard let page else { return .zero }
+    guard page != nil else { return .zero }
     return NSPoint(
-      x: p.x * CGFloat(page.width) / max(1, bounds.width),
-      y: (bounds.height - p.y) * CGFloat(page.height) / max(1, bounds.height))
+      x: p.x * pageSize.width / max(1, bounds.width),
+      y: (bounds.height - p.y) * pageSize.height / max(1, bounds.height))
   }
   override func draw(_ dirtyRect: NSRect) {
     // Invalidation may extend outside the page. Keep the toolbar visible.
@@ -75,6 +91,11 @@ final class Canvas: NSView {
     if let page { NSGraphicsContext.current?.cgContext.draw(page, in: bounds) }
     NSColor.selectedTextBackgroundColor.withAlphaComponent(0.56).setFill()
     for rect in highlights { viewRect(rect).intersection(bounds).fill() }
+  }
+  // Moved to a display with another density: paint again for it.
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    if page != nil { tab?.command("draw") }
   }
   override func resetCursorRects() {
     for hit in hits {
@@ -116,6 +137,10 @@ final class Canvas: NSView {
   }
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
+    if marked != nil {
+      inputContext?.discardMarkedText()
+      unmarkText()
+    }
     endGesture()
     let p = point(event)
     anchor = NSPoint(x: p.x, y: p.y + CGFloat(scroll))
@@ -143,7 +168,7 @@ final class Canvas: NSView {
       while let self, let p = self.lastPointer, !Task.isCancelled {
         self.lastPointer = nil
         self.extend(to: p)
-        let height = CGFloat(self.page?.height ?? 1)
+        let height = self.pageSize.height
         if p.y < 0 || p.y > height {
           self.tab?.wheel(p.y < 0 ? max(-40, p.y) : min(40, p.y - height))
           self.lastPointer = p
@@ -170,7 +195,9 @@ final class Canvas: NSView {
   }
 
   @objc func copy(_ sender: Any?) { tab?.command("copy") }
-  override func selectAll(_ sender: Any?) { tab?.command("select", ["mode": "all"]) }
+  override func selectAll(_ sender: Any?) {
+    if field != nil { edit("selectAll") } else { tab?.command("select", ["mode": "all"]) }
+  }
   @objc private func copyLink(_ sender: NSMenuItem) {
     if let url = sender.representedObject as? String { tab?.writeClipboard(url) }
   }
@@ -190,7 +217,12 @@ final class Canvas: NSView {
       }
       menu.addItem(.separator())
     }
-    if selected {
+    if field != nil {
+      menu.addItem(withTitle: "Cut", action: #selector(cut(_:)), keyEquivalent: "x").target = self
+      menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "v").target =
+        self
+    }
+    if selected || field?.selection.length ?? 0 > 0 {
       menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "c").target = self
     }
     menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "a")
@@ -202,7 +234,18 @@ final class Canvas: NSView {
     tab?.wheel(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 32))
   }
   override func keyDown(with event: NSEvent) {
+    if field != nil && !event.modifierFlags.contains(.command) || marked != nil {
+      endHover()
+      interpretKeyEvents([event])
+      return
+    }
+    // Command with an arrow or Delete also edits. Menu commands never arrive here.
+    if field != nil && [51, 117, 123, 124, 125, 126].contains(event.keyCode) {
+      interpretKeyEvents([event])
+      return
+    }
     switch event.keyCode {
+    case 48: edit(event.modifierFlags.contains(.shift) ? "backtab" : "tab")
     case 53: tab?.command("select", ["mode": "clear"])
     case 125: tab?.wheel(48)
     case 126: tab?.wheel(-48)

@@ -11,7 +11,11 @@ let home = "webly://home/"
   let rail = Rail(), startPage = StartPage(), browserPage = NSScrollView()
   let refine = NSSearchField()
   private var pageTop: NSLayoutConstraint!
-  private var worker: Renderer?
+  private(set) var worker: Renderer?
+  private var savedHistory: Data?  // from the last load, for a renderer that has to be replaced
+  private var lastStop: (url: String, time: Date)?
+  /// The page is the answer to a sent form. It is never asked for again without the reader.
+  private var answersForm = false
   private var current = "", serial = 0, scroll: CGFloat = 0
   private var pending: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
@@ -203,6 +207,9 @@ let home = "webly://home/"
     board.clearContents()
     board.setString(text, forType: .string)
   }
+  func readClipboard() -> String? {
+    (app.testClipboard ?? NSPasteboard.general).string(forType: .string)
+  }
   private func searchBar(_ term: String?) {
     refine.isHidden = term == nil
     refine.stringValue = term ?? ""
@@ -267,7 +274,9 @@ let home = "webly://home/"
   @objc func previous() { if back.isEnabled { command("relative", ["by": -1]) } }
   @objc func next() { if forward.isEnabled { command("relative", ["by": 1]) } }
   @objc func start() { navigate(home) }
-  @objc func refresh() { navigate(current.isEmpty ? home : current, by: 0) }
+  @objc func refresh() {
+    navigate(current.isEmpty ? home : current, by: 0, answersForm: answersForm)
+  }
   @objc func go() {
     let value = address.stringValue
     window.makeFirstResponder(canvas)
@@ -314,10 +323,14 @@ let home = "webly://home/"
   ) async throws -> Fields {
     guard serial == generation, let worker else { throw CancellationError() }
     let (w, h) = size
-    var q: Fields = ["op": op, "w": w, "h": h]
+    let density = Int(window.backingScaleFactor.rounded())
+    var q: Fields = ["op": op, "w": w, "h": h, "scale": density]
     q.merge(params) { _, new in new }
     let r = try await worker.request(q, data)
     guard serial == generation else { throw CancellationError() }
+    if r.info["submit"] != nil {
+      return r.info.merging(["form": r.payload]) { a, _ in a }
+    }
     if op == "copy" {
       if r.info["tooLarge"] as? Bool == true {
         status.stringValue = "Select less text to copy."
@@ -327,15 +340,18 @@ let home = "webly://home/"
       return r.info
     }
     if !r.payload.isEmpty {
-      guard r.payload.count == w * h * 4, let provider = CGDataProvider(data: r.payload as CFData),
+      let k = r.info["scale"] as? Int ?? 1
+      guard r.payload.count == w * k * h * k * 4,
+        let provider = CGDataProvider(data: r.payload as CFData),
         let image = CGImage(
-          width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+          width: w * k, height: h * k, bitsPerComponent: 8, bitsPerPixel: 32,
+          bytesPerRow: w * k * 4,
           space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: [
             .byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue),
           ], provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
       else { throw CocoaError(.fileReadCorruptFile) }
-      canvas.update(r.info, image: image)
+      canvas.update(r.info, image: image, size: NSSize(width: w, height: h))
       let title = r.info["title"] as? String ?? ""
       window.title = title.isEmpty ? "Webly" : title
       back.isEnabled = r.info["back"] as? Bool ?? false
@@ -345,15 +361,28 @@ let home = "webly://home/"
     }
     return r.info
   }
-  func command(_ op: String, _ args: Fields = [:]) {
+  func command(_ op: String, _ args: Fields = [:], _ data: Data = Data()) {
     guard ready, browserPage.isHidden || op == "relative" else { return }
     let gen = serial
     Task { @MainActor in
       do {
-        let info = try await send(op, args, Data(), gen)
-        if let url = info["next"] as? String { navigate(url, by: args["by"] as? Int) }
-        if info["unsupportedControl"] as? Bool == true {
-          status.stringValue = "Unsupported form control · Coming soon"
+        let info = try await send(op, args, data, gen)
+        if let url = info["submit"] as? String, let form = info["form"] as? Data {
+          navigate(url, form: form)
+        } else if let url = info["next"] as? String {
+          navigate(
+            url, by: args["by"] as? Int, answersForm: info["posted"] as? Bool ?? false)
+        }
+        if let message = info["message"] as? String { status.stringValue = message }
+        if info["leave"] as? Bool == true {
+          if args["action"] as? String == "tab" {
+            window.selectKeyView(following: canvas)
+          } else {
+            window.selectKeyView(preceding: canvas)
+          }
+        }
+        if let menu = info["menu"] as? Fields, let choice = canvas.choose(menu), gen == serial {
+          command("choose", ["index": choice])
         }
         if let n = info["count"] as? Int {
           status.stringValue =
@@ -363,12 +392,28 @@ let home = "webly://home/"
           drawing = false
           wheel(0)
         }
-      } catch { if gen == serial { failure(error) } }
+      } catch {
+        guard gen == serial else { return }
+        if error is RendererStopped {
+          recover(current, by: 0, answersForm: answersForm)
+        } else {
+          failure(error)
+        }
+      }
     }
+  }
+  /// Try a page again in a new renderer. If it stops there too, show a page that says so.
+  private func recover(
+    _ url: String, by: Int?, typed: Bool = false, answersForm: Bool = false
+  ) {
+    let again = lastStop.map { $0.url == url && $0.time.timeIntervalSinceNow > -60 } ?? false
+    lastStop = (url, Date())
+    navigate(
+      url, by: by, typed: typed, recovery: again ? .explain : .retry, answersForm: answersForm)
   }
   func failure(_ error: Error) {
     drawing = false
-    if worker?.isRunning != true {
+    if error is RendererStopped || worker?.isRunning != true {
       worker = nil
       current = ""
       canvas.reset()
@@ -378,7 +423,12 @@ let home = "webly://home/"
     address.stringValue = current
     status.stringValue = "Couldn’t load page. " + error.localizedDescription
   }
-  func navigate(_ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false) {
+  enum Recovery { case none, retry, explain }
+  func navigate(
+    _ url: String, by: Int? = nil, typed: Bool = false, demo: Bool = false,
+    recovery: Recovery = .none, form: Data? = nil, answersForm: Bool = false
+  ) {
+    let sender = URL(string: current)
     serial += 1
     pending?.cancel()
     let gen = serial
@@ -392,11 +442,21 @@ let home = "webly://home/"
     status.stringValue = "Loading…"
     window.makeFirstResponder(nil)
     address.stringValue = current
+    // Reload asks the server again. Back and forward show the page as it was, if still in memory.
+    let cache: URLRequest.CachePolicy =
+      by == 0 && recovery == .none
+      ? .reloadIgnoringLocalCacheData
+      : by == nil ? .useProtocolCachePolicy : .returnCacheDataElseLoad
     pending = Task { @MainActor in
       defer { if gen == serial { loading = false } }
       do {
         try Task.checkCancellation()
-        if worker == nil { worker = try Renderer() }
+        if worker?.isRunning != true {
+          worker = try Renderer()
+          if let savedHistory {
+            _ = try await send("restore", ["scroll": canvas.scroll], savedHistory, gen)
+          }
+        }
         var destination = url
         if typed {
           let resolved = try await send("resolve", ["url": url], Data(), gen)
@@ -407,6 +467,7 @@ let home = "webly://home/"
         var final = destination
         var data = Data()
         var unsupported: String?
+        var posted = answersForm
         let native = demo ? nil : Place.parse(destination)
         var results: [Link] = []
         if let (place, term) = native {
@@ -415,10 +476,26 @@ let home = "webly://home/"
           if !term.isEmpty {
             results = try await Learning.search(term, pictures: place == .pictures)
           }
+        } else if recovery == .explain {
+          unsupported = "crash"
+        } else if answersForm {
+          unsupported = "form"
+        } else if let form {
+          guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
+          do {
+            let result = try await Network.post(u, form: form, from: sender)
+            final = result.0.absoluteString
+            data = result.1
+            posted = result.2
+          } catch let response as Network.UnsupportedDocument {
+            final = response.url.absoluteString
+            unsupported = response.format
+            posted = true
+          }
         } else if destination != home && destination != "webly://about/" {
           guard let u = URL(string: destination), secure(u) else { throw URLError(.unsupportedURL) }
           do {
-            let result = try await Network.get(u)
+            let result = try await Network.get(u, cache: cache)
             final = result.0.absoluteString
             data = result.1
           } catch let response as Network.UnsupportedDocument {
@@ -430,11 +507,13 @@ let home = "webly://home/"
         let searchTerm = WebSearch.term(final)
         if searchTerm != nil { try WebSearch.checkResults(data) }
         searchBar(searchTerm)
-        var params: Fields = ["url": final]
+        var params: Fields = ["url": final, "posted": posted]
         if let unsupported { params["unsupported"] = unsupported }
         if let by { params["by"] = by }
         let info = try await send("load", params, data, gen)
+        savedHistory = try info["history"].map { try JSONSerialization.data(withJSONObject: $0) }
         current = final
+        self.answersForm = posted
         address.stringValue = final
         ready = true
         canvas.endGesture()
@@ -442,7 +521,9 @@ let home = "webly://home/"
         browserPage.isHidden = native == nil
         canvas.isHidden = native != nil
         rail.select(native?.0 ?? .web)
-        status.stringValue = "Webly preview   ·   Remote scripts disabled"
+        status.stringValue =
+          recovery == .retry && !answersForm
+          ? "The page stopped and was reloaded." : "Webly preview   ·   Remote scripts disabled"
         if let (place, term) = native {
           window.title = term.isEmpty ? place.title : term + " · " + place.title
           browserPage.layoutSubtreeIfNeeded()
@@ -460,7 +541,7 @@ let home = "webly://home/"
         } else {
           window.makeFirstResponder(canvas)
         }
-        if by != 0 && (final.hasPrefix("https://") || native?.1.isEmpty == false) {
+        if by != 0 && !posted && (final.hasPrefix("https://") || native?.1.isEmpty == false) {
           let detail = native?.0.title ?? URL(string: final)?.host ?? final
           app.visits.record(Link(url: final, title: window.title, detail: detail))
         }
@@ -470,15 +551,23 @@ let home = "webly://home/"
         var used = 0
         // Finish the cascade before resolving inline icon colours and dimensions.
         // The renderer sends cache keys here. They never reach the URL loader.
-        for resource in resources where resource["image"] as? Bool == false {
-          try Task.checkCancellation()
-          guard let path = resource["url"] as? String, let sub = URL(string: path),
-            sameOrigin(sub, u),
-            let (_, bytes) = try? await Network.get(sub, origin: u, kind: .stylesheet),
-            used + bytes.count <= 4 << 20
-          else { continue }
-          used += bytes.count
-          _ = try await send("css", ["url": path], bytes, gen)
+        let addresses = { (image: Bool) in
+          resources.filter { $0["image"] as? Bool == image }.compactMap { $0["url"] as? String }
+        }
+        try await Network.parallel(
+          addresses(false),
+          { path -> Data? in
+            // The renderer listed what this page may load. Redirects have to stay on the same host.
+            guard let sub = URL(string: path), secure(sub) else { return nil }
+            return try? await Network.get(sub, origin: sub, kind: .stylesheet, cache: cache).1
+          }
+        ) { path, bytes in
+          // The renderer applies sheets in document order, whichever arrives first.
+          if let bytes, used + bytes.count <= 4 << 20 {
+            used += bytes.count
+            _ = try await self.send("css", ["url": path], bytes, gen)
+          }
+          return true
         }
         let styled = try await send("draw", ["icons": true], Data(), gen)
         var pending = 0
@@ -499,45 +588,59 @@ let home = "webly://home/"
           _ = try await send("draw", [:], Data(), gen)
           pending = 0
         }
-        var thumbnails = 0
+        let pictures = addresses(true).compactMap { path -> (String, URL, Bool)? in
+          guard let sub = URL(string: path), secure(sub) else { return nil }
+          return (path, sub, Learning.wikipediaThumbnail(sub, from: u))
+        }
         var first = true
-        for resource in resources where resource["image"] as? Bool == true {
-          try Task.checkCancellation()
-          guard let path = resource["url"] as? String, let sub = URL(string: path) else { continue }
-          let bytes: Data
-          if sameOrigin(sub, u) {
-            guard let response = try? await Network.get(sub, origin: u, kind: .image)
-            else { continue }
-            bytes = response.1
-          } else if thumbnails < 8 && Learning.wikipediaThumbnail(sub, from: u) {
-            thumbnails += 1
-            guard let preview = try? await Learning.thumbnail(sub) else { continue }
-            bytes = preview
-          } else {
-            continue
+        try await Network.parallel(
+          pictures,
+          { _, sub, thumbnail -> (Int, Int, Data)? in
+            let bytes =
+              thumbnail
+              ? try? await Learning.thumbnail(sub, cache: cache)
+              : try? await Network.get(sub, origin: sub, kind: .image, cache: cache).1
+            guard let bytes else { return nil }
+            return await Network.image(bytes)
           }
-          guard let (w, h, rgba) = await Network.image(bytes) else { continue }
-          if used + rgba.count > 24 << 20 { break }
+        ) { picture, decoded in
+          guard let (w, h, rgba) = decoded else { return true }
+          if used + rgba.count > 64 << 20 { return false }
           used += rgba.count
-          _ = try await send("image", ["url": path, "w": w, "h": h], rgba, gen)
+          _ = try await self.send("image", ["url": picture.0, "w": w, "h": h], rgba, gen)
           pending += 1
           if first || pending == 4 {
-            _ = try await send("draw", [:], Data(), gen)
+            _ = try await self.send("draw", [:], Data(), gen)
             pending = 0
             first = false
           }
+          return true
         }
         if pending > 0 { _ = try await send("draw", [:], Data(), gen) }
-      } catch { if gen == serial { failure(error) } }
+      } catch {
+        guard gen == serial else { return }
+        if error is RendererStopped, recovery != .explain {
+          // The site may have the form already: do not send it again.
+          recover(url, by: by, typed: typed, answersForm: answersForm || form != nil)
+        } else {
+          failure(error)
+        }
+      }
     }
   }
 }
 @MainActor final class App: NSObject, NSApplicationDelegate {
   var tabs: [Tab] = []
   // Exercise pinning without reading or editing the user's real list.
-  let testClipboard =
-    CommandLine.arguments.contains("--smoke-test") ? NSPasteboard.withUniqueName() : nil
-  var testPins: [String]? = CommandLine.arguments.contains("--smoke-test") ? [] : nil
+  static let testing: Bool = {
+    #if LOCAL_TEST
+      return true
+    #else
+      return CommandLine.arguments.contains("--smoke-test")
+    #endif
+  }()
+  let testClipboard = App.testing ? NSPasteboard.withUniqueName() : nil
+  var testPins: [String]? = App.testing ? [] : nil
   var visits = Visits()
   func updateLibraries() { for tab in tabs { tab.refreshLibrary() } }
   var commands: [NSMenuItem] = []
@@ -587,6 +690,14 @@ let home = "webly://home/"
     NSApp.windowsMenu = group("Window")
     NSApp.mainMenu = menu
     open()
+    #if LOCAL_TEST
+      if let i = CommandLine.arguments.firstIndex(of: "--local-test"),
+        let base = CommandLine.arguments.dropFirst(i + 1).first
+      {
+        Task { @MainActor in await localTest(base) }
+        return
+      }
+    #endif
     if CommandLine.arguments.contains("--smoke-test") {
       Task { @MainActor in
         await smokeTest()

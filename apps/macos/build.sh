@@ -13,15 +13,25 @@ for prefix in "$HOME" "${CARGO_HOME:-$HOME/.cargo}" "$PWD"; do
 done
 cargo build --release --locked -p webly-worker
 app="$PWD/dist/Webly.app"
+flags=()
+if [[ "${WEBLY_LOCAL_TEST:-}" == 1 ]]; then
+  # A separate app for tools/test_app.py. Only this build trusts the test server on this computer.
+  app="$PWD/target/local-test/Webly.app"
+  flags=(-D LOCAL_TEST)
+fi
 bin="$app/Contents/MacOS"
 mkdir -p "$bin" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/"
 cp apps/macos/Webly.icns apps/macos/Artwork/*.png LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
 cp -R notices "$app/Contents/Resources/"
 cp target/release/webly-worker "$bin/"
-xcrun swiftc -O -swift-version 5 -module-cache-path "$PWD/target/SwiftCache" apps/macos/*.swift -o "$bin/Webly"
+xcrun swiftc -O -swift-version 5 ${flags[@]+"${flags[@]}"} -module-cache-path "$PWD/target/SwiftCache" apps/macos/*.swift -o "$bin/Webly"
 if LC_ALL=C grep -aFq -e "$HOME/" -e "$PWD/" "$bin/Webly" "$bin/webly-worker"; then
   echo "Unexpected developer paths in the app" >&2
+  exit 1
+fi
+if [[ ${#flags[@]} -eq 0 ]] && LC_ALL=C grep -aFq -e "--local-test" "$bin/Webly"; then
+  echo "Test code in the app" >&2
   exit 1
 fi
 codesign --force --sign - "$bin/webly-worker"

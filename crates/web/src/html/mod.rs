@@ -269,9 +269,10 @@ impl<'a> Tokenizer<'a> {
                     self.pos = start + 3;
                     return self.next_token();
                 }
-                let end = b[start..].iter().position(|&c| c == b'>').map(|p| start + p + 1).unwrap_or(n);
-                self.pos = end;
-                return Some(Token::Comment(&src[(start + 2).min(end)..end.saturating_sub(1).max(start + 2)]));
+                // Without a '>' the comment runs to the end of the source.
+                let end = b[start..].iter().position(|&c| c == b'>').map(|p| start + p).unwrap_or(n);
+                self.pos = (end + 1).min(n);
+                return Some(Token::Comment(&src[start + 2..end]));
             }
             if c == b'!' {
                 if src[start..].starts_with("<!--") {
@@ -283,7 +284,8 @@ impl<'a> Tokenizer<'a> {
                     self.pos = next;
                     return Some(Token::Comment(&src[body.min(text_end)..text_end]));
                 }
-                if src.len() >= start + 9 && src[start + 2..start + 9].eq_ignore_ascii_case("doctype") {
+                // Compare bytes: start + 9 can be inside a multi-byte character.
+                if b.get(start + 2..start + 9).is_some_and(|s| s.eq_ignore_ascii_case(b"doctype")) {
                     let end = b[start..].iter().position(|&c| c == b'>').map(|p| start + p).unwrap_or(n);
                     self.pos = (end + 1).min(n);
                     return Some(Token::Doctype(src[start + 9..end].trim()));
@@ -1069,6 +1071,31 @@ mod tests {
         let mut s = String::new();
         tree(&d, d.root, &mut s);
         s
+    }
+
+    #[test]
+    fn malformed_markup_with_multibyte_text() {
+        for s in ["<!Привет>", "<!日本語>", "<!-x日本語日本語>", "<!ab😀😀"] {
+            parse(s);
+        }
+        for s in ["</日本", "</é", "</😀", "</", "</ x"] {
+            parse(s);
+        }
+        let doc = parse("<!Привет><p>ok</p></日本>");
+        assert!(doc.text_content(doc.root).contains("ok"));
+        let doc = parse("<!DocType html><p>ok</p>");
+        assert_eq!(doc.text_content(doc.root), "ok");
+    }
+
+    /// Cut markup at every character: each token kind has to cope with the source ending inside it.
+    #[test]
+    fn truncated_multibyte_markup() {
+        let page = "<!doctype html é><!é日本語><!--日--><?日?></日本><svg><![CDATA[日]]></svg><p id=日 title='é' b=\"😀\">&日&#x65e5;&é</p日><title>日</title><style>é</style>日";
+        for (i, _) in page.char_indices() {
+            parse(&page[..i]);
+            parse(&page[i..]);
+        }
+        parse(page);
     }
 
     #[test]

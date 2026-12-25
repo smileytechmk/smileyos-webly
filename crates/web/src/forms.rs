@@ -29,6 +29,23 @@ pub fn form_of(doc: &Document, n: NodeId) -> NodeId {
     NONE
 }
 
+/// Switched off by its own `disabled` or by a disabled group around it.
+pub fn is_disabled(doc: &Document, n: NodeId) -> bool {
+    let mut c = n;
+    while c != NONE {
+        if doc.attr(c, "disabled").is_some() && (c == n || matches!(doc.tag(c), "fieldset" | "optgroup")) {
+            return true;
+        }
+        c = doc.node(c).parent;
+    }
+    false
+}
+
+/// What choosing this `<option>` sends.
+pub fn option_value(doc: &Document, o: NodeId) -> String {
+    doc.attr(o, "value").map(String::from).unwrap_or_else(|| crate::dom::collapse_ws(&doc.text_content(o)))
+}
+
 /// A built submission.
 pub struct Submission {
     /// GET: the address with the fields as its query; POST: the action address
@@ -85,7 +102,7 @@ pub fn submission(doc: &Document, page_base: &str, from: NodeId) -> Option<Submi
     let fields: Vec<NodeId> = doc.descendants(doc.top_of(form)).filter(|&d| matches!(doc.tag(d), "input" | "select" | "textarea" | "button") && form_of(doc, d) == form).collect();
     for d in fields {
         let Some(e) = doc.element(d) else { continue };
-        if e.has_attr("disabled") {
+        if is_disabled(doc, d) {
             continue;
         }
         let name = e.attr("name").unwrap_or("");
@@ -110,7 +127,15 @@ pub fn submission(doc: &Document, page_base: &str, from: NodeId) -> Option<Submi
             }
             "textarea" => {
                 let v = e.value.clone().unwrap_or_else(|| doc.text_content(d));
-                add(&mut q, name, &v);
+                // line breaks travel as CR LF
+                add(&mut q, name, &v.replace("\r\n", "\n").replace('\n', "\r\n"));
+            }
+            "select" if e.has_attr("multiple") => {
+                for o in doc.descendants(d) {
+                    if doc.is_tag(o, "option") && doc.attr(o, "selected").is_some() && !is_disabled(doc, o) {
+                        add(&mut q, name, &option_value(doc, o));
+                    }
+                }
             }
             "select" => {
                 let mut chosen = e.value.clone();
@@ -118,7 +143,7 @@ pub fn submission(doc: &Document, page_base: &str, from: NodeId) -> Option<Submi
                     let mut first = None;
                     for o in doc.descendants(d) {
                         if doc.is_tag(o, "option") {
-                            let v = doc.attr(o, "value").map(String::from).unwrap_or_else(|| crate::dom::collapse_ws(&doc.text_content(o)));
+                            let v = option_value(doc, o);
                             if first.is_none() {
                                 first = Some(v.clone());
                             }
